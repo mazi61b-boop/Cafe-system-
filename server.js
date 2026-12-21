@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import registerCredit from './credit.js';
+import registerShop from './shop.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -14,6 +16,16 @@ const BACKUP_KEEP = 30;
 fs.mkdirSync(path.join(DATA_DIR, 'backups'), { recursive: true });
 const db = new DatabaseSync(process.env.DB_PATH || path.join(DATA_DIR, 'cafe.db'));
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+
+// payment_method: cash/card/credit at the register, online for the web shop.
+// status: pending_payment/expired only exist for online orders waiting on the gateway.
+const ordersDDL = (name) => `CREATE TABLE IF NOT EXISTS ${name}(
+  id INTEGER PRIMARY KEY, shift_id INTEGER REFERENCES shifts(id), channel TEXT NOT NULL DEFAULT 'pos',
+  total INTEGER NOT NULL, payment_method TEXT NOT NULL CHECK(payment_method IN ('cash','card','credit','online')),
+  status TEXT NOT NULL DEFAULT 'paid' CHECK(status IN ('paid','void','pending_payment','expired')),
+  user_id INTEGER, customer_id INTEGER, fulfilment TEXT, delivery_type TEXT, address TEXT,
+  delivery_fee INTEGER NOT NULL DEFAULT 0, note TEXT, authority TEXT, ref_id TEXT,
+  created_at TEXT NOT NULL, paid_at TEXT)`;
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users(
@@ -37,16 +49,47 @@ CREATE TABLE IF NOT EXISTS shifts(
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, opened_at TEXT NOT NULL, closed_at TEXT,
   opening_cash INTEGER NOT NULL, cash_sales INTEGER, card_sales INTEGER,
   expected_cash INTEGER, counted_cash INTEGER, diff INTEGER, status TEXT NOT NULL DEFAULT 'open');
-CREATE TABLE IF NOT EXISTS orders(
-  id INTEGER PRIMARY KEY, shift_id INTEGER NOT NULL REFERENCES shifts(id), channel TEXT NOT NULL DEFAULT 'pos',
-  total INTEGER NOT NULL, payment_method TEXT NOT NULL CHECK(payment_method IN ('cash','card')),
-  status TEXT NOT NULL DEFAULT 'paid', user_id INTEGER, created_at TEXT NOT NULL);
+${ordersDDL('orders')};
 CREATE TABLE IF NOT EXISTS order_items(
   id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id), product_id INTEGER NOT NULL,
   name TEXT NOT NULL, type TEXT NOT NULL, qty INTEGER NOT NULL, price INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS audit_logs(
   id INTEGER PRIMARY KEY, user_id INTEGER, user_name TEXT, action TEXT NOT NULL, detail TEXT, created_at TEXT NOT NULL);
+-- phase 2: customers, ledger (signed: charge +, payment -), cheques, settings
+CREATE TABLE IF NOT EXISTS customers(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT UNIQUE,
+  settle_type TEXT NOT NULL DEFAULT 'cash' CHECK(settle_type IN ('cash','weekly','monthly')),
+  credit_limit INTEGER NOT NULL DEFAULT 0, address TEXT, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ledger(
+  id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), amount INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('charge','payment','cheque','bounce','void','adjust')),
+  method TEXT, order_id INTEGER, cheque_id INTEGER, shift_id INTEGER, note TEXT, user_id INTEGER, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS cheques(
+  id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), number TEXT NOT NULL, bank TEXT,
+  amount INTEGER NOT NULL, due_date TEXT NOT NULL, issuer TEXT, note TEXT,
+  status TEXT NOT NULL DEFAULT 'received' CHECK(status IN ('received','deposited','cleared','bounced')),
+  created_at TEXT NOT NULL, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_ledger_customer ON ledger(customer_id);
+CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, channel);
 `);
+
+// --- migrations for databases created by phase 1 ---
+{
+  const ordersSql = db.prepare("SELECT sql FROM sqlite_master WHERE name='orders'").get().sql;
+  if (!ordersSql.includes("'credit'")) {
+    db.exec('PRAGMA foreign_keys = OFF; BEGIN;');
+    db.exec(`${ordersDDL('orders_new')};
+      INSERT INTO orders_new(id,shift_id,channel,total,payment_method,status,user_id,created_at,paid_at)
+        SELECT id,shift_id,channel,total,payment_method,status,user_id,created_at,created_at FROM orders;
+      DROP TABLE orders; ALTER TABLE orders_new RENAME TO orders;
+      CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, channel);
+      COMMIT; PRAGMA foreign_keys = ON;`);
+  }
+  const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+  for (const c of ['credit_sales', 'cash_collected', 'card_collected'])
+    if (!cols('shifts').includes(c)) db.exec(`ALTER TABLE shifts ADD COLUMN ${c} INTEGER`);
+}
 
 const now = () => new Date().toISOString();
 const hashPin = (pin) => crypto.createHash('sha256').update('cafe-salt:' + pin).digest('hex');
@@ -105,18 +148,28 @@ function addMovement(itemId, delta, reason, ref, userId) {
 
 const currentShift = () => db.prepare("SELECT * FROM shifts WHERE status='open' ORDER BY id DESC LIMIT 1").get();
 
+const balanceOf = (customerId) => db.prepare('SELECT COALESCE(SUM(amount),0) b FROM ledger WHERE customer_id=?').get(customerId).b;
+const getSetting = (key, def) => { const r = db.prepare('SELECT value FROM settings WHERE key=?').get(key); return r ? r.value : def; };
+const setSetting = (key, value) => db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value));
+
 function shiftSummary(shift) {
   const t = db.prepare(`SELECT
       COALESCE(SUM(CASE WHEN payment_method='cash' THEN total END),0) cash,
       COALESCE(SUM(CASE WHEN payment_method='card' THEN total END),0) card,
+      COALESCE(SUM(CASE WHEN payment_method='credit' THEN total END),0) credit,
       COUNT(*) n
     FROM orders WHERE shift_id=? AND status='paid'`).get(shift.id);
+  // money taken from credit customers during this shift also goes through the drawer / card reader
+  const coll = db.prepare(`SELECT COALESCE(SUM(CASE WHEN method='cash' THEN -amount END),0) cash,
+      COALESCE(SUM(CASE WHEN method='card' THEN -amount END),0) card
+    FROM ledger WHERE shift_id=? AND kind='payment'`).get(shift.id);
   const byType = db.prepare(`SELECT oi.type, COALESCE(SUM(oi.qty*oi.price),0) total FROM order_items oi
     JOIN orders o ON o.id=oi.order_id WHERE o.shift_id=? AND o.status='paid' GROUP BY oi.type`).all(shift.id);
   const voided = db.prepare("SELECT COUNT(*) c, COALESCE(SUM(total),0) s FROM orders WHERE shift_id=? AND status='void'").get(shift.id);
   return {
-    ...shift, cash_sales_now: t.cash, card_sales_now: t.card, orders: t.n,
-    expected_cash_now: shift.opening_cash + t.cash,
+    ...shift, cash_sales_now: t.cash, card_sales_now: t.card, credit_sales_now: t.credit, orders: t.n,
+    cash_collected_now: coll.cash, card_collected_now: coll.card,
+    expected_cash_now: shift.opening_cash + t.cash + coll.cash,
     sales_by_type: Object.fromEntries(byType.map((x) => [x.type, x.total])),
     voided_count: voided.c, voided_total: voided.s,
   };
@@ -143,6 +196,36 @@ function productsView() {
     const can = comps.length ? Math.min(...comps.map((c) => Math.floor((items.get(c.stock_item_id)?.quantity ?? 0) / c.qty))) : 0;
     return { ...p, recipe: p.type === 'drink' ? comps : undefined, can_make: Math.max(0, can) };
   });
+}
+
+// ---------- shared order helpers (register + web shop) ----------
+function buildOrder(items) {
+  if (!Array.isArray(items) || !items.length) throw bad('سفارش خالی است');
+  const need = new Map(); const lines = []; let total = 0;
+  for (const it of items) {
+    const p = db.prepare('SELECT * FROM products WHERE id=? AND active=1').get(Number(it.product_id));
+    const qty = Math.floor(Number(it.qty));
+    if (!p || !(qty > 0) || qty > 100) throw bad('آیتم سفارش نامعتبر است');
+    lines.push({ p, qty }); total += p.price * qty;
+    for (const c of components(p)) need.set(c.stock_item_id, (need.get(c.stock_item_id) || 0) + c.qty * qty);
+  }
+  return { lines, need, total };
+}
+function assertStock(need) {
+  for (const [id, q] of need) {
+    const si = db.prepare('SELECT * FROM stock_items WHERE id=?').get(id);
+    if (si.quantity + 1e-9 < q) throw bad(`موجودی «${si.name}» کافی نیست (موجود: ${si.quantity}، لازم: ${q})`, 409);
+  }
+}
+function saveLines(orderId, lines) {
+  for (const { p, qty } of lines)
+    db.prepare('INSERT INTO order_items(order_id,product_id,name,type,qty,price) VALUES(?,?,?,?,?,?)').run(orderId, p.id, p.name, p.type, qty, p.price);
+}
+function restoreStock(orderId, reason, userId) {
+  for (const it of db.prepare('SELECT * FROM order_items WHERE order_id=?').all(orderId)) {
+    const p = db.prepare('SELECT * FROM products WHERE id=?').get(it.product_id);
+    for (const c of components(p)) addMovement(c.stock_item_id, c.qty * it.qty, reason, String(orderId), userId);
+  }
 }
 
 // ---------- routes ----------
@@ -248,8 +331,10 @@ route('POST', '/api/shifts/close', ANY, ({ body, user }) => {
     if (!s) throw bad('شیفت بازی وجود ندارد', 409);
     const sum = shiftSummary(s);
     const diff = counted - sum.expected_cash_now;
-    db.prepare(`UPDATE shifts SET closed_at=?, cash_sales=?, card_sales=?, expected_cash=?, counted_cash=?, diff=?, status='closed' WHERE id=?`)
-      .run(now(), sum.cash_sales_now, sum.card_sales_now, sum.expected_cash_now, counted, diff, s.id);
+    db.prepare(`UPDATE shifts SET closed_at=?, cash_sales=?, card_sales=?, credit_sales=?, cash_collected=?, card_collected=?,
+        expected_cash=?, counted_cash=?, diff=?, status='closed' WHERE id=?`)
+      .run(now(), sum.cash_sales_now, sum.card_sales_now, sum.credit_sales_now, sum.cash_collected_now, sum.card_collected_now,
+        sum.expected_cash_now, counted, diff, s.id);
     audit(user, 'shift.close', `#${s.id} مورد انتظار ${sum.expected_cash_now} شمرده ${counted} اختلاف ${diff}`);
     return shiftSummary(db.prepare('SELECT * FROM shifts WHERE id=?').get(s.id));
   });
@@ -268,27 +353,30 @@ route('GET', '/api/shifts/:id', ANY, ({ params }) => {
 route('POST', '/api/orders', ANY, ({ body, user }) => tx(() => {
   const shift = currentShift();
   if (!shift) throw bad('ابتدا شیفت را باز کنید', 409);
-  if (!['cash', 'card'].includes(body.payment_method)) throw bad('روش پرداخت نامعتبر است');
-  if (!Array.isArray(body.items) || !body.items.length) throw bad('سفارش خالی است');
-  const need = new Map(); const lines = []; let total = 0;
-  for (const it of body.items) {
-    const p = db.prepare('SELECT * FROM products WHERE id=? AND active=1').get(Number(it.product_id));
-    const qty = Math.floor(Number(it.qty));
-    if (!p || !(qty > 0)) throw bad('آیتم سفارش نامعتبر است');
-    lines.push({ p, qty }); total += p.price * qty;
-    for (const c of components(p)) need.set(c.stock_item_id, (need.get(c.stock_item_id) || 0) + c.qty * qty);
+  if (!['cash', 'card', 'credit'].includes(body.payment_method)) throw bad('روش پرداخت نامعتبر است');
+  const { lines, need, total } = buildOrder(body.items);
+  assertStock(need);
+  let customer = null;
+  if (body.payment_method === 'credit') {
+    customer = db.prepare('SELECT * FROM customers WHERE id=? AND active=1').get(Number(body.customer_id));
+    if (!customer) throw bad('برای نسیه مشتری را انتخاب کنید');
+    if (customer.settle_type === 'cash') throw bad('این مشتری حساب نسیه ندارد', 409);
+    const bal = balanceOf(customer.id);
+    if (customer.credit_limit > 0 && bal + total > customer.credit_limit)
+      throw bad(`سقف اعتبار پر می‌شود (مانده: ${bal}، سقف: ${customer.credit_limit})`, 409);
   }
-  for (const [id, q] of need) {
-    const si = db.prepare('SELECT * FROM stock_items WHERE id=?').get(id);
-    if (si.quantity + 1e-9 < q) throw bad(`موجودی «${si.name}» کافی نیست (موجود: ${si.quantity}، لازم: ${q})`, 409);
-  }
-  const oid = Number(db.prepare('INSERT INTO orders(shift_id,channel,total,payment_method,user_id,created_at) VALUES(?,?,?,?,?,?)')
-    .run(shift.id, 'pos', total, body.payment_method, user.id, now()).lastInsertRowid);
-  for (const { p, qty } of lines)
-    db.prepare('INSERT INTO order_items(order_id,product_id,name,type,qty,price) VALUES(?,?,?,?,?,?)').run(oid, p.id, p.name, p.type, qty, p.price);
+  const t = now();
+  const oid = Number(db.prepare('INSERT INTO orders(shift_id,channel,total,payment_method,user_id,customer_id,created_at,paid_at) VALUES(?,?,?,?,?,?,?,?)')
+    .run(shift.id, 'pos', total, body.payment_method, user.id, customer?.id ?? null, t, t).lastInsertRowid);
+  saveLines(oid, lines);
   for (const [id, q] of need) addMovement(id, -q, 'sale', String(oid), user.id);
+  if (customer) {
+    db.prepare("INSERT INTO ledger(customer_id,amount,kind,order_id,shift_id,user_id,created_at) VALUES(?,?,'charge',?,?,?,?)")
+      .run(customer.id, total, oid, shift.id, user.id, t);
+    audit(user, 'credit.sale', `${customer.name}: ${total}`);
+  }
   const low = db.prepare('SELECT * FROM stock_items WHERE id IN (' + [...need.keys()].join(',') + ')').all().filter((i) => i.quantity < i.min_qty).map((i) => i.name);
-  return { id: oid, total, low_stock: low };
+  return { id: oid, total, low_stock: low, customer_balance: customer ? balanceOf(customer.id) : undefined };
 }));
 route('GET', '/api/orders/:id', ANY, ({ params }) => {
   const o = db.prepare('SELECT * FROM orders WHERE id=?').get(Number(params.id));
@@ -298,15 +386,15 @@ route('GET', '/api/orders/:id', ANY, ({ params }) => {
 route('POST', '/api/orders/:id/void', M, ({ params, user }) => tx(() => {
   const o = db.prepare('SELECT * FROM orders WHERE id=?').get(Number(params.id));
   if (!o) throw bad('سفارش پیدا نشد', 404);
-  if (o.status !== 'paid') throw bad('این سفارش قبلاً ابطال شده است', 409);
-  const sh = db.prepare('SELECT * FROM shifts WHERE id=?').get(o.shift_id);
-  if (sh.status !== 'open') throw bad('شیفت بسته شده؛ ابطال ممکن نیست', 409);
-  for (const it of db.prepare('SELECT * FROM order_items WHERE order_id=?').all(o.id)) {
-    const p = db.prepare('SELECT * FROM products WHERE id=?').get(it.product_id);
-    for (const c of components(p)) addMovement(c.stock_item_id, c.qty * it.qty, 'void', String(o.id), user.id);
-  }
+  if (o.status !== 'paid') throw bad('این سفارش قابل ابطال نیست (قبلاً ابطال شده یا هنوز پرداخت نشده)', 409);
+  const sh = o.shift_id ? db.prepare('SELECT * FROM shifts WHERE id=?').get(o.shift_id) : null;
+  if (sh && sh.status !== 'open') throw bad('شیفت بسته شده؛ ابطال ممکن نیست', 409);
+  restoreStock(o.id, 'void', user.id);
+  if (o.payment_method === 'credit' && o.customer_id)
+    db.prepare("INSERT INTO ledger(customer_id,amount,kind,order_id,shift_id,note,user_id,created_at) VALUES(?,?,'void',?,?,?,?,?)")
+      .run(o.customer_id, -o.total, o.id, o.shift_id, 'ابطال سفارش', user.id, now());
   db.prepare("UPDATE orders SET status='void' WHERE id=?").run(o.id);
-  audit(user, 'order.void', `#${o.id} مبلغ ${o.total}`);
+  audit(user, 'order.void', `#${o.id} مبلغ ${o.total}${o.channel === 'online' ? ' (آنلاین؛ بازپرداخت را از پنل درگاه انجام دهید)' : ''}`);
   return { ok: true };
 }));
 
@@ -331,9 +419,17 @@ route('GET', '/api/backups/:name', M, ({ params }) => {
 });
 route('GET', '/api/audit', M, () => db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100').all());
 
+// ---------- phase 2 modules ----------
+const ctx = { db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, components, addMovement, currentShift,
+  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView };
+registerCredit(ctx);
+registerShop(ctx);
+
 // ---------- http ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
 const PUB = path.join(__dirname, 'public');
+const MAX_BODY = 200 * 1024;
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -345,28 +441,37 @@ const server = http.createServer(async (req, res) => {
       if (r.roles) {
         const token = (req.headers.authorization || '').replace('Bearer ', '') || url.searchParams.get('token') || '';
         user = sessions.get(token);
+        if (user?.exp && user.exp < Date.now()) { sessions.delete(token); user = null; }
         if (!user) throw bad('وارد شوید', 401);
         if (!r.roles.includes(user.role)) throw bad('دسترسی ندارید', 403);
       }
       let body = {};
       if (req.method === 'POST' || req.method === 'PUT') {
-        const chunks = []; for await (const c of req.stream ?? req) chunks.push(c);
+        const chunks = []; let size = 0;
+        for await (const c of req.stream ?? req) { size += c.length; if (size > MAX_BODY) throw bad('حجم درخواست زیاد است', 413); chunks.push(c); }
         const raw = Buffer.concat(chunks).toString();
         try { body = raw ? JSON.parse(raw) : {}; } catch { throw bad('درخواست نامعتبر است'); }
       }
       const m = url.pathname.match(r.re);
       const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
-      const out = await r.handler({ params, body, user, query: url.searchParams });
+      const out = await r.handler({ params, body, user, query: url.searchParams, req });
       if (out?.__file) {
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${out.name}"` });
         return fs.createReadStream(out.__file).pipe(res);
       }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      if (out?.__redirect) { res.writeHead(302, { Location: out.__redirect }); return res.end(); }
+      if (out?.__html) { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(out.__html); }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify(out ?? null));
     }
-    let file = path.normalize(path.join(PUB, url.pathname === '/' ? 'index.html' : url.pathname));
-    if (!file.startsWith(PUB) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUB, 'index.html');
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+    // static files: staff app at /, customer shop (PWA) at /shop/
+    const inShop = url.pathname === '/shop' || url.pathname.startsWith('/shop/');
+    const fallback = path.join(PUB, inShop ? 'shop/index.html' : 'index.html');
+    let file = path.normalize(path.join(PUB, url.pathname === '/' ? 'index.html' : url.pathname === '/shop' ? 'shop/index.html' : url.pathname));
+    if (!file.startsWith(PUB) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = fallback;
+    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin' };
+    if (file.endsWith('sw.js') || file.endsWith('.html')) headers['Cache-Control'] = 'no-cache';
+    res.writeHead(200, headers);
     fs.createReadStream(file).pipe(res);
   } catch (e) {
     const status = e instanceof HttpError ? e.status : 500;

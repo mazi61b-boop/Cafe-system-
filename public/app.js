@@ -67,7 +67,8 @@ async function doLogin(pin) {
 }
 
 // ---------- shell ----------
-const TABS = [['pos', 'صندوق'], ['shift', 'شیفت'], ['silos', 'سیلوها'], ['reports', 'گزارش', true], ['products', 'محصولات', true], ['backup', 'بک‌آپ و لاگ', true]];
+const TABS = [['pos', 'صندوق'], ['online', 'سفارش آنلاین'], ['shift', 'شیفت'], ['silos', 'سیلوها'], ['customers', 'مشتریان'], ['cheques', 'چک‌ها', true], ['calendar', 'تقویم', true],
+  ['reports', 'گزارش', true], ['products', 'محصولات', true], ['backup', 'بک‌آپ و لاگ', true]];
 async function render() {
   const app = $('#app');
   if (!S.token) { app.innerHTML = loginView(); $('#loginForm').onsubmit = (e) => { e.preventDefault(); doLogin(new FormData(e.target).get('pin')).catch((x) => toast(x.message, true)); }; return; }
@@ -75,7 +76,7 @@ async function render() {
   if (!tabs.find((t) => t[0] === S.tab)) S.tab = 'pos';
   app.innerHTML = `<div class="top"><span class="brand">☕ سیستم کافه</span><span class="grow"></span>
       <span class="who">${esc(S.user.name)} (${S.user.role === 'manager' ? 'مدیر' : 'صندوقدار'})</span><button class="btn small" data-act="logout">خروج</button></div>
-    <div class="tabs">${tabs.map((t) => `<button class="tab ${S.tab === t[0] ? 'active' : ''}" data-act="tab" data-id="${t[0]}">${t[1]}</button>`).join('')}</div>
+    <div class="tabs">${tabs.map((t) => `<button class="tab ${S.tab === t[0] ? 'active' : ''}" data-act="tab" data-id="${t[0]}">${t[1]}${t[0] === 'online' ? `<span id="onlineBadge" class="nbadge ${S.newOnline ? '' : 'hidden'}">${nf.format(S.newOnline || 0)}</span>` : ''}</button>`).join('')}</div>
     <main id="main">در حال بارگذاری…</main>`;
   try { $('#main').innerHTML = await VIEWS[S.tab](); } catch (e) { $('#main').innerHTML = `<div class="card neg">${esc(e.message)}</div>`; }
 }
@@ -88,7 +89,7 @@ VIEWS.pos = async () => {
   [S.products, S.stock, S.shift] = await Promise.all([api('/api/products'), api('/api/stock'), api('/api/shifts/current')]);
   const prods = S.products.filter((p) => p.active);
   const cats = [...new Set(prods.map((p) => p.category))];
-  if (!S.cat || !cats.includes(S.cat)) S.cat = cats[0];
+  if (!S.cat || !cats.includes(S.cat)) S.cat = cats.includes('نوشیدنی') ? 'نوشیدنی' : cats[0];
   const lines = [...S.cart].map(([id, q]) => ({ p: S.products.find((x) => x.id === id), q })).filter((l) => l.p);
   const total = lines.reduce((s, l) => s + l.p.price * l.q, 0);
   return `${S.shift ? '' : `<div class="banner">شیفت باز نیست. برای ثبت سفارش ابتدا <a href="#" data-act="tab" data-id="shift">شیفت را باز کنید</a>.</div>`}
@@ -99,7 +100,8 @@ VIEWS.pos = async () => {
       <div class="card"><h3>سفارش جاری</h3>${lines.length ? lines.map((l) => `<div class="cart-row"><span class="nm">${esc(l.p.name)}<br><small>${money(l.p.price * l.q)}</small></span>
         <span class="qty"><button data-act="dec" data-id="${l.p.id}">−</button><b>${nf.format(l.q)}</b><button data-act="add" data-id="${l.p.id}">+</button></span></div>`).join('') : '<p style="color:var(--mute)">محصولی انتخاب نشده</p>'}
         <div class="total"><span>جمع</span><span>${money(total)}</span></div>
-        <div class="pay"><button class="btn good" data-act="pay" data-id="cash" ${lines.length && S.shift ? '' : 'disabled'}>پرداخت نقد</button><button class="btn" data-act="pay" data-id="card" ${lines.length && S.shift ? '' : 'disabled'}>کارتخوان</button></div>
+        <div class="pay"><button class="btn good" data-act="pay" data-id="cash" ${lines.length && S.shift ? '' : 'disabled'}>پرداخت نقد</button><button class="btn" data-act="pay" data-id="card" ${lines.length && S.shift ? '' : 'disabled'}>کارتخوان</button>
+        <button class="btn ghost" style="grid-column:1/-1" data-act="pay" data-id="credit" ${lines.length && S.shift ? '' : 'disabled'}>نسیه (حساب مشتری)</button></div>
         ${lines.length ? '<button class="btn ghost small" style="margin-top:10px" data-act="clear">پاک کردن سفارش</button>' : ''}</div></div>`;
 };
 
@@ -116,6 +118,8 @@ VIEWS.shift = async () => {
       <div class="kv"><div><small>نقد اولیه</small><b>${money(cur.opening_cash)}</b></div><div><small>فروش نقد</small><b>${money(cur.cash_sales_now)}</b></div>
       <div><small>فروش کارتخوان</small><b>${money(cur.card_sales_now)}</b></div><div><small>تعداد سفارش</small><b>${nf.format(cur.orders)}</b></div>
       <div><small>نوشیدنی</small><b>${money(cur.sales_by_type.drink || 0)}</b></div><div><small>دان و پودر</small><b>${money(cur.sales_by_type.retail || 0)}</b></div>
+      <div><small>فروش نسیه</small><b>${money(cur.credit_sales_now)}</b></div><div><small>وصول نقد از مشتریان</small><b>${money(cur.cash_collected_now)}</b></div>
+      <div><small>وصول کارتی از مشتریان</small><b>${money(cur.card_collected_now)}</b></div>
       <div><small>ابطال‌شده</small><b>${nf.format(cur.voided_count)}</b></div></div>
       <h3 style="margin-top:18px">بستن صندوق</h3><form id="closeShift"><label>نقد شمرده‌شده‌ی داخل کشو (تومان)</label><input name="counted_cash" inputmode="numeric" required>
       <button class="btn bad" style="margin-top:12px">بستن شیفت و تحویل</button></form></div>
@@ -202,19 +206,7 @@ const A = {
   },
   dec: async ({ id }) => { const k = Number(id); const q = (S.cart.get(k) || 0) - 1; q > 0 ? S.cart.set(k, q) : S.cart.delete(k); await refreshMain(); },
   clear: async () => { S.cart.clear(); await refreshMain(); },
-  pay: async ({ id }) => {
-    const items = [...S.cart].map(([product_id, qty]) => ({ product_id, qty }));
-    const lines = [...S.cart].map(([pid, q]) => ({ p: S.products.find((x) => x.id === pid), q }));
-    try {
-      const r = await api('/api/orders', 'POST', { items, payment_method: id });
-      S.cart.clear();
-      modal('سفارش ثبت شد', `<div id="receipt-print" class="receipt"><p><b>فیش شماره ${nf.format(r.id)}</b><br>${fdt(new Date().toISOString())}</p>
-        ${lines.map((l) => `<div style="display:flex;justify-content:space-between"><span>${esc(l.p.name)} × ${nf.format(l.q)}</span><span>${money(l.p.price * l.q)}</span></div>`).join('')}
-        <hr><div style="display:flex;justify-content:space-between"><b>جمع (${id === 'cash' ? 'نقد' : 'کارت'})</b><b>${money(r.total)}</b></div></div>
-        ${r.low_stock.length ? `<p class="neg">هشدار کمبود: ${r.low_stock.map(esc).join('، ')}</p>` : ''}`, { ok: 'چاپ فیش', cancel: true, onOk: () => { window.print(); return false; } });
-      await refreshMain();
-    } catch (e) { toast(e.message, true); await refreshMain(); }
-  },
+  pay: async ({ id }) => (id === 'credit' ? creditPicker() : submitOrder(id)),
   void: async ({ id }) => modal('ابطال سفارش', `<p>سفارش ${nf.format(id)} ابطال شود و مواد به سیلوها برگردد؟</p>`, { ok: 'ابطال', onOk: async () => { await api(`/api/orders/${id}/void`, 'POST'); toast('ابطال شد'); await refreshMain(); } }),
   receive: ({ id }) => stockMove(id, 'receive', 'پر کردن سیلو', 'مقدار اضافه‌شده'),
   waste: ({ id }) => stockMove(id, 'waste', 'ثبت ضایعات', 'مقدار ضایعات'),
@@ -239,6 +231,21 @@ const A = {
     const a = document.createElement('a'); a.href = URL.createObjectURL(await res.blob()); a.download = id; a.click(); URL.revokeObjectURL(a.href);
   },
 };
+const PAY_LABEL = { cash: 'نقد', card: 'کارت', credit: 'نسیه', online: 'آنلاین' };
+async function submitOrder(method, customer) {
+  const items = [...S.cart].map(([product_id, qty]) => ({ product_id, qty }));
+  const lines = [...S.cart].map(([pid, q]) => ({ p: S.products.find((x) => x.id === pid), q }));
+  try {
+    const r = await api('/api/orders', 'POST', { items, payment_method: method, customer_id: customer?.id });
+    S.cart.clear();
+    modal('سفارش ثبت شد', `<div id="receipt-print" class="receipt"><p><b>فیش شماره ${nf.format(r.id)}</b><br>${fdt(new Date().toISOString())}${customer ? `<br>مشتری: ${esc(customer.name)}` : ''}</p>
+      ${lines.map((l) => `<div style="display:flex;justify-content:space-between"><span>${esc(l.p.name)} × ${nf.format(l.q)}</span><span>${money(l.p.price * l.q)}</span></div>`).join('')}
+      <hr><div style="display:flex;justify-content:space-between"><b>جمع (${PAY_LABEL[method]})</b><b>${money(r.total)}</b></div>
+      ${r.customer_balance !== undefined ? `<div style="display:flex;justify-content:space-between"><span>مانده‌ی حساب</span><span>${money(r.customer_balance)}</span></div>` : ''}</div>
+      ${r.low_stock.length ? `<p class="neg">هشدار کمبود: ${r.low_stock.map(esc).join('، ')}</p>` : ''}`, { ok: 'چاپ فیش', cancel: true, onOk: () => { window.print(); return false; } });
+    await refreshMain();
+  } catch (e) { toast(e.message, true); await refreshMain(); }
+}
 function stockMove(id, type, title, label) {
   const it = S.stock.find((x) => x.id === Number(id));
   modal(`${title}: ${esc(it.name)}`, `<p style="color:var(--mute)">اکنون: ${qtyFmt(it.quantity, it.unit)} از ${qtyFmt(it.capacity, it.unit)}</p><label>${label} (${UNIT[it.unit]})</label><input name="qty" required inputmode="numeric">${type !== 'receive' ? '<label>توضیح (اختیاری)</label><input name="note">' : ''}`,
@@ -259,7 +266,8 @@ document.addEventListener('submit', async (e) => {
       const counted = num(new FormData(f).get('counted_cash'));
       const r = await api('/api/shifts/close', 'POST', { counted_cash: counted });
       modal('شیفت بسته شد', `<div class="kv"><div><small>نقد مورد انتظار</small><b>${money(r.expected_cash)}</b></div><div><small>نقد شمرده‌شده</small><b>${money(r.counted_cash)}</b></div>
-        <div><small>اختلاف</small><b>${signed(r.diff)} تومان</b></div><div><small>فروش کارتخوان</small><b>${money(r.card_sales)}</b></div></div>
+        <div><small>اختلاف</small><b>${signed(r.diff)} تومان</b></div><div><small>فروش کارتخوان</small><b>${money(r.card_sales)}</b></div>
+        <div><small>فروش نسیه</small><b>${money(r.credit_sales)}</b></div><div><small>وصول از مشتریان (نقد / کارت)</small><b>${money(r.cash_collected)} / ${money(r.card_collected)}</b></div></div>
         <p style="color:var(--mute)">${r.diff === 0 ? 'صندوق دقیقاً مطابق است.' : r.diff < 0 ? 'کسری صندوق ثبت شد.' : 'اضافه‌ی صندوق ثبت شد.'} نسخه‌ی پشتیبان ساخته شد.</p>`, { ok: 'بستن', cancel: false });
       await render();
     }
