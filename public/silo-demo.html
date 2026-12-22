@@ -1,0 +1,18 @@
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>نمونه سیلو</title>
+<style>body{font-family:Tahoma,sans-serif;background:#f4efe8;margin:0;padding:16px;color:#2b211a}
+.row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}.c{background:#fffdf9;border:1px solid #e3d9cc;border-radius:14px;padding:14px 8px;width:150px;text-align:center}
+button{font:inherit;background:#6f4e37;color:#fff;border:0;border-radius:8px;padding:8px 12px;margin:3px}h3{text-align:center}</style>
+<h3>سیلوها؛ روی «فروش» بزنید</h3><div class="row" id="row"></div>
+<script src="silo.js"></script>
+<script>
+const items=[{id:1,name:'دان اسپرسو',unit:'g',kind:'bean',quantity:4000,capacity:5000,min_qty:600},
+{id:2,name:'دان هاوس بلند',unit:'g',kind:'bean',quantity:2200,capacity:5000,min_qty:600},
+{id:3,name:'بدون کافئین',unit:'g',kind:'bean',quantity:450,capacity:3000,min_qty:600},
+{id:4,name:'پودر کاکائو',unit:'g',kind:'other',quantity:1500,capacity:2000,min_qty:300},
+{id:5,name:'شیر',unit:'ml',kind:'other',quantity:11600,capacity:20000,min_qty:3000}];
+const nf=new Intl.NumberFormat('fa-IR');
+function draw(){row.innerHTML=items.map(i=>{i.pct=100*i.quantity/i.capacity;i.low=i.quantity<=i.min_qty;return `<div class="c">${Silo.render(i,120)}<b>${i.name}</b><div>${nf.format(i.quantity)}</div><button onclick="sell(${i.id})">فروش</button></div>`}).join('')}
+function sell(id){const i=items.find(x=>x.id==id);i.quantity=Math.max(0,i.quantity-i.capacity*0.12);draw()}
+draw();
+</script></html>

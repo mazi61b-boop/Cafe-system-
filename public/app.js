@@ -42,16 +42,7 @@ function modal(title, body, { ok = 'تأیید', onOk, cancel = true } = {}) {
 }
 const isManager = () => S.user?.role === 'manager';
 
-function siloSVG(i, w = 110) {
-  const bx = 15, bw = 80, by = 8, bh = 110, fh = (bh * i.pct) / 100, col = i.low ? '#b8402f' : '#6f4e37';
-  const minY = by + bh - bh * Math.min(1, i.min_qty / i.capacity);
-  return `<svg viewBox="0 0 110 150" width="${w}" role="img" aria-label="${esc(i.name)} ${Math.round(i.pct)} درصد">
-    <rect x="${bx}" y="${by + bh - fh}" width="${bw}" height="${fh}" fill="${col}" opacity=".85"/>
-    <rect x="${bx}" y="${by}" width="${bw}" height="${bh}" fill="none" stroke="#7a6a5c" stroke-width="2"/>
-    <polygon points="${bx},${by + bh} ${bx + bw},${by + bh} ${bx + bw / 2 + 12},${by + bh + 26} ${bx + bw / 2 - 12},${by + bh + 26}" fill="none" stroke="#7a6a5c" stroke-width="2"/>
-    <line x1="${bx - 4}" x2="${bx + bw + 4}" y1="${minY}" y2="${minY}" stroke="#b8402f" stroke-dasharray="4 3" stroke-width="1.5"/>
-    <text x="55" y="${by + bh / 2 + 5}" text-anchor="middle" font-size="16" font-weight="700" fill="${i.pct > 55 ? '#fff' : '#2b211a'}">${nf.format(Math.round(i.pct))}٪</text></svg>`;
-}
+function siloSVG(i, w = 110) { return Silo.render(i, w); }
 
 // ---------- auth ----------
 function logout() { sessionStorage.clear(); S.token = null; S.user = null; S.cart.clear(); render(); }
