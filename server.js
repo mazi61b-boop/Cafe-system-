@@ -89,6 +89,8 @@ CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, channel);
   const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
   for (const c of ['credit_sales', 'cash_collected', 'card_collected'])
     if (!cols('shifts').includes(c)) db.exec(`ALTER TABLE shifts ADD COLUMN ${c} INTEGER`);
+  if (!cols('order_items').includes('grind')) db.exec('ALTER TABLE order_items ADD COLUMN grind TEXT');
+  if (!cols('orders').includes('stage_log')) db.exec('ALTER TABLE orders ADD COLUMN stage_log TEXT');
 }
 
 const now = () => new Date().toISOString();
@@ -199,6 +201,7 @@ function productsView() {
 }
 
 // ---------- shared order helpers (register + web shop) ----------
+const GRINDS = { whole: 'دان کامل', espresso: 'اسپرسو', moka: 'موکاپات', filter: 'فیلتر / V60', french: 'فرنچ‌پرس' };
 function buildOrder(items) {
   if (!Array.isArray(items) || !items.length) throw bad('سفارش خالی است');
   const need = new Map(); const lines = []; let total = 0;
@@ -206,7 +209,11 @@ function buildOrder(items) {
     const p = db.prepare('SELECT * FROM products WHERE id=? AND active=1').get(Number(it.product_id));
     const qty = Math.floor(Number(it.qty));
     if (!p || !(qty > 0) || qty > 100) throw bad('آیتم سفارش نامعتبر است');
-    lines.push({ p, qty }); total += p.price * qty;
+    let grind = null;
+    if (p.type === 'retail' && db.prepare("SELECT kind FROM stock_items WHERE id=?").get(p.pack_item_id)?.kind === 'bean') {
+      grind = GRINDS[it.grind] ? it.grind : 'whole';
+    }
+    lines.push({ p, qty, grind }); total += p.price * qty;
     for (const c of components(p)) need.set(c.stock_item_id, (need.get(c.stock_item_id) || 0) + c.qty * qty);
   }
   return { lines, need, total };
@@ -218,8 +225,8 @@ function assertStock(need) {
   }
 }
 function saveLines(orderId, lines) {
-  for (const { p, qty } of lines)
-    db.prepare('INSERT INTO order_items(order_id,product_id,name,type,qty,price) VALUES(?,?,?,?,?,?)').run(orderId, p.id, p.name, p.type, qty, p.price);
+  for (const { p, qty, grind } of lines)
+    db.prepare('INSERT INTO order_items(order_id,product_id,name,type,qty,price,grind) VALUES(?,?,?,?,?,?,?)').run(orderId, p.id, p.name, p.type, qty, p.price, grind ?? null);
 }
 function restoreStock(orderId, reason, userId) {
   for (const it of db.prepare('SELECT * FROM order_items WHERE order_id=?').all(orderId)) {
@@ -421,7 +428,7 @@ route('GET', '/api/audit', M, () => db.prepare('SELECT * FROM audit_logs ORDER B
 
 // ---------- phase 2 modules ----------
 const ctx = { db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, components, addMovement, currentShift,
-  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView };
+  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView, GRINDS };
 registerCredit(ctx);
 registerShop(ctx);
 

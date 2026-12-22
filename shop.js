@@ -13,9 +13,21 @@ const DEV_OTP = !SMS_KEY && !PROD; // show the SMS code in the API response only
 const PENDING_MINUTES = Number(process.env.PENDING_MINUTES || 20); // unpaid online orders release their reserved stock after this long
 const OTP_TTL_MS = 2 * 60 * 1000;
 const SESSION_MS = 30 * 24 * 3600 * 1000;
-const FULFIL = { pickup: ['new', 'preparing', 'ready', 'done'], ship: ['new', 'preparing', 'shipped', 'done'] };
-
-export default function registerShop({ db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, addMovement, productsView, buildOrder, assertStock, saveLines, restoreStock, getSetting, setSetting }) {
+export default function registerShop({ db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, addMovement, productsView, buildOrder, assertStock, saveLines, restoreStock, getSetting, setSetting, GRINDS }) {
+// stages depend on what was ordered: drinks are made, beans are weighed (+ ground on request) and packed
+function flowFor(o) {
+  const items = db.prepare('SELECT type, grind FROM order_items WHERE order_id=?').all(o.id);
+  const f = ['new'];
+  if (items.some((i) => i.type === 'drink')) f.push('preparing');
+  if (items.some((i) => i.type === 'retail')) { f.push('weighing'); if (items.some((i) => i.grind && i.grind !== 'whole')) f.push('grinding'); f.push('packing'); }
+  f.push(o.delivery_type === 'ship' ? 'shipped' : 'ready', 'done');
+  return f;
+}
+const stampStage = (id, stage) => {
+  const cur = db.prepare('SELECT stage_log FROM orders WHERE id=?').get(id)?.stage_log;
+  const log = cur ? JSON.parse(cur) : {}; if (!log[stage]) log[stage] = new Date().toISOString();
+  db.prepare('UPDATE orders SET stage_log=? WHERE id=?').run(JSON.stringify(log), id);
+};
   const CUSTOMER = ['customer'];
   const intSetting = (k, d) => Math.max(0, Math.round(Number(getSetting(k, d)) || 0));
   const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -82,6 +94,7 @@ export default function registerShop({ db, route, tx, bad, audit, now, M, ANY, P
 
   // ---------- public shop data ----------
   route('GET', '/api/shop/config', PUBLIC, () => ({
+    grinds: GRINDS,
     cafe_name: getSetting('cafe_name', 'کافه'), shipping_fee: intSetting('shipping_fee', 0), free_shipping_over: intSetting('free_shipping_over', 0),
     pickup_note: getSetting('pickup_note', ''), mock_pay: MOCK_PAY, pay_enabled: MOCK_PAY || !!ZP_MERCHANT, pending_minutes: PENDING_MINUTES,
   }));
@@ -89,6 +102,7 @@ export default function registerShop({ db, route, tx, bad, audit, now, M, ANY, P
     expirePending();
     return productsView().filter((p) => p.active).map((p) => ({
       id: p.id, name: p.name, category: p.category, type: p.type, price: p.price, available: p.can_make > 0, max: Math.min(p.can_make, 20),
+      grindable: p.type === 'retail' && db.prepare('SELECT kind FROM stock_items WHERE id=?').get(p.pack_item_id)?.kind === 'bean',
     }));
   });
 
@@ -96,7 +110,8 @@ export default function registerShop({ db, route, tx, bad, audit, now, M, ANY, P
   const orderView = (o) => ({
     id: o.id, status: o.status, total: o.total, delivery_fee: o.delivery_fee, delivery_type: o.delivery_type, address: o.address,
     fulfilment: o.fulfilment, created_at: o.created_at, paid_at: o.paid_at, ref_id: o.ref_id,
-    items: db.prepare('SELECT name,qty,price,type FROM order_items WHERE order_id=?').all(o.id),
+    flow: flowFor(o), stage_log: o.stage_log ? JSON.parse(o.stage_log) : {},
+    items: db.prepare('SELECT name,qty,price,type,grind FROM order_items WHERE order_id=?').all(o.id).map((i) => ({ ...i, grind_name: i.grind ? GRINDS[i.grind] : null })),
   });
   route('GET', '/api/shop/me', CUSTOMER, ({ user }) => {
     const c = db.prepare('SELECT id,name,phone,address FROM customers WHERE id=?').get(user.customer_id);
@@ -231,6 +246,7 @@ export default function registerShop({ db, route, tx, bad, audit, now, M, ANY, P
         for (const [itemId, q] of need) addMovement(itemId, -q, 'online', String(id), null);
       }
       db.prepare("UPDATE orders SET status='paid', paid_at=?, ref_id=? WHERE id=?").run(now(), v.ref, id);
+      stampStage(id, 'new');
       audit(null, 'online.paid', `#${id} مبلغ ${cur.total} کد پیگیری ${v.ref}`);
       return true;
     });
@@ -251,8 +267,9 @@ export default function registerShop({ db, route, tx, bad, audit, now, M, ANY, P
     const o = db.prepare("SELECT * FROM orders WHERE id=? AND channel='online'").get(Number(params.id));
     if (!o) throw bad('سفارش پیدا نشد', 404);
     if (o.status !== 'paid') throw bad('فقط سفارش‌های پرداخت‌شده قابل پیگیری‌اند', 409);
-    if (!FULFIL[o.delivery_type || 'pickup'].includes(body.fulfilment)) throw bad('این وضعیت برای این سفارش معتبر نیست');
+    if (!flowFor(o).includes(body.fulfilment)) throw bad('این مرحله برای این سفارش معتبر نیست');
     db.prepare('UPDATE orders SET fulfilment=? WHERE id=?').run(body.fulfilment, o.id);
+    stampStage(o.id, body.fulfilment);
     audit(user, 'online.fulfil', `#${o.id} → ${body.fulfilment}`);
     return staffOrder(db.prepare('SELECT * FROM orders WHERE id=?').get(o.id));
   });

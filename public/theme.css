@@ -1,0 +1,38 @@
+/* حال‌وهوای کافه: چوب، کاغذ کرافت، بخار قهوه */
+:root { --bg: #f3ebe0; --card: #fffaf2; --line: #e2d3bf; --brand: #6a4630; --brand-d: #4a2f1f; --caramel: #c98a4b; --espresso: #2a1a11; --chalk: #f5efe3; --shadow: 0 2px 0 rgba(106,70,48,.06), 0 10px 24px -12px rgba(74,47,31,.35); }
+body { background:
+  radial-gradient(1200px 500px at 50% -10%, rgba(201,138,75,.16), transparent 60%),
+  repeating-linear-gradient(45deg, rgba(106,70,48,.025) 0 2px, transparent 2px 6px), var(--bg); min-height: 100vh; }
+h2, h3 { letter-spacing: -.2px; }
+.top { background: linear-gradient(180deg, #3a2417, #2a1a11); border-bottom: 3px solid var(--caramel); box-shadow: 0 6px 18px -8px rgba(0,0,0,.5); }
+.top .brand { display: flex; align-items: center; gap: 8px; font-size: 18px; letter-spacing: .3px; }
+.top .brand::before { content: "☕"; font-size: 22px; filter: drop-shadow(0 0 6px rgba(255,200,140,.5)); animation: cup 4s ease-in-out infinite; }
+@keyframes cup { 50% { transform: translateY(-2px) rotate(-4deg); } }
+.tabs { background: linear-gradient(#e9dccb, #e2d2bd); padding: 10px 12px 0; gap: 6px; box-shadow: inset 0 -1px 0 var(--line); }
+.tab { border-radius: 12px 12px 0 0; padding: 10px 14px; transition: background .2s, transform .15s; }
+.tab:hover { background: rgba(255,255,255,.45); }
+.tab.active { background: var(--card); box-shadow: 0 -3px 0 var(--caramel) inset, 0 -6px 14px -8px rgba(0,0,0,.25); }
+main { animation: rise .35s ease both; }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.card, .item { background: var(--card); border-radius: 18px; box-shadow: var(--shadow); border-color: var(--line); }
+.btn { border-radius: 999px; background: linear-gradient(180deg, #7b5439, #5d3d28); box-shadow: 0 3px 0 #3d2616, 0 8px 14px -8px rgba(0,0,0,.5); transition: transform .12s, box-shadow .12s, filter .15s; }
+.btn:hover { background: linear-gradient(180deg, #86593c, #65432c); filter: brightness(1.05); }
+.btn:active { transform: translateY(2px); box-shadow: 0 1px 0 #3d2616; }
+.btn.ghost { background: transparent; box-shadow: none; color: var(--brand); border: 1.5px solid var(--brand); }
+.btn.good { background: linear-gradient(180deg, #4d9269, #397a52); box-shadow: 0 3px 0 #24553a, 0 8px 14px -8px rgba(0,0,0,.5); }
+.btn.bad { background: linear-gradient(180deg, #c85543, #a63626); box-shadow: 0 3px 0 #75241a; }
+input, select { border-radius: 12px; background: #fffdf8; }
+/* silos on a wooden shelf */
+.silos { gap: 22px 14px; }
+.silo-card { position: relative; background: linear-gradient(180deg, #fffaf2, #f7ecdc); padding-bottom: 16px; overflow: hidden; }
+.silo-card .silo { margin-bottom: 0; position: relative; z-index: 1; }
+.silo-card::after { content: ""; position: absolute; left: 0; right: 0; top: 218px; height: 14px; background: repeating-linear-gradient(90deg, #8a5a38 0 38px, #7d5030 38px 40px), #8a5a38; border-top: 2px solid #b27a4f; box-shadow: 0 6px 10px -4px rgba(0,0,0,.35); z-index: 0; }
+.silo-card .nm { margin-top: 26px; display: inline-block; background: #ead7ba; border: 1px dashed #b48a5c; padding: 3px 14px; border-radius: 6px; transform: rotate(-.8deg); }
+.mini .silo { margin: 0 auto; }
+/* online order stages (staff) */
+.stagebar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 10px 0 4px; font-size: 12px; }
+.stagebar i { width: 14px; height: 2px; background: var(--line); border-radius: 2px; }
+.stagebar .sg { padding: 4px 10px; border-radius: 999px; background: #eee3d3; color: var(--mute); }
+.stagebar .sg.past { background: #dcebdf; color: #2f6b47; }
+.stagebar .sg.cur { background: var(--caramel); color: #fff; font-weight: 700; animation: pulse 1.8s infinite; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 6px rgba(201,138,75,.25); } }

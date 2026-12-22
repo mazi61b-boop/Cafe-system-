@@ -10,8 +10,7 @@ const METHOD = { cash: 'نقد', card: 'کارت', cheque: 'چک' };
 const SETTLE = { cash: 'نقدی', weekly: 'هفتگی', monthly: 'ماهانه' };
 const CHQ = { received: 'دریافت‌شده', deposited: 'به بانک داده شده', cleared: 'وصول‌شده', bounced: 'برگشتی' };
 const CHQ_NEXT = { received: [['deposited', 'واگذاری به بانک'], ['cleared', 'وصول شد'], ['bounced', 'برگشت خورد']], deposited: [['cleared', 'وصول شد'], ['bounced', 'برگشت خورد']], cleared: [], bounced: [] };
-const FUL = { new: 'جدید', preparing: 'در حال آماده‌سازی', ready: 'آماده‌ی تحویل', shipped: 'ارسال شد', done: 'تحویل شد' };
-const FLOW = { pickup: ['new', 'preparing', 'ready', 'done'], ship: ['new', 'preparing', 'shipped', 'done'] };
+const FUL = { new: '💳 جدید', preparing: '☕ ساخت نوشیدنی', weighing: '⚖️ توزین', grinding: '⚙️ آسیاب', packing: '📦 بسته‌بندی', shipped: '🚚 ارسال شد', ready: '🏪 آماده‌ی تحویل', done: '✅ تحویل شد' };
 const balText = (b) => (b > 0 ? `<span class="neg">${money(b)} بدهکار</span>` : b < 0 ? `<span class="pos-n">${money(-b)} بستانکار</span>` : 'تسویه');
 const wide = () => $('#modal > div')?.classList.add('wide');
 const bg = () => { refreshMain().catch(() => {}); };
@@ -150,13 +149,14 @@ VIEWS.online = async () => {
   const [orders, st] = await Promise.all([api('/api/online/orders'), isManager() ? api('/api/settings') : null]);
   S.newOnline = orders.filter((o) => o.status === 'paid' && o.fulfilment === 'new').length;
   const card = (o) => {
-    const flow = FLOW[o.delivery_type || 'pickup'];
+    const flow = o.flow || ['new', 'done']; const ci = Math.max(0, flow.indexOf(o.fulfilment)); const nxt = flow[ci + 1];
     return `<div class="card ocard ${o.status === 'void' ? 'void' : ''}"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>سفارش ${nf.format(o.id)}</b><span>${fdt(o.paid_at || o.created_at)}</span></div>
       <div>${esc(o.customer_name)} · <span dir="ltr">${esc(o.customer_phone || '')}</span></div>
       <div style="margin:6px 0"><span class="tag">${o.delivery_type === 'ship' ? 'ارسال' : 'تحویل در کافه'}</span>${o.address ? ` ${esc(o.address)}` : ''}${o.note ? `<br><small>توضیح مشتری: ${esc(o.note)}</small>` : ''}</div>
-      <table>${o.items.map((i) => `<tr><td>${esc(i.name)} × ${nf.format(i.qty)}</td><td>${money(i.price * i.qty)}</td></tr>`).join('')}${o.delivery_fee ? `<tr><td>هزینه‌ی ارسال</td><td>${money(o.delivery_fee)}</td></tr>` : ''}
+      <table>${o.items.map((i) => `<tr><td>${esc(i.name)} × ${nf.format(i.qty)}${i.grind_name ? ` <span class="tag">آسیاب: ${esc(i.grind_name)}</span>` : ''}</td><td>${money(i.price * i.qty)}</td></tr>`).join('')}${o.delivery_fee ? `<tr><td>هزینه‌ی ارسال</td><td>${money(o.delivery_fee)}</td></tr>` : ''}
       <tr><td><b>جمع پرداخت‌شده</b>${o.ref_id ? ` <small>(پیگیری ${esc(o.ref_id)})</small>` : ''}</td><td><b>${money(o.total)}</b></td></tr></table>
-      ${o.status === 'void' ? '<p class="neg">ابطال شده</p>' : `<div class="row-actions" style="justify-content:flex-start;margin-top:8px">${flow.map((s) => `<button class="btn small ${o.fulfilment === s ? '' : 'ghost'}" data-act="ful" data-id="${o.id}" data-to="${s}">${FUL[s]}</button>`).join('')}
+      ${o.status === 'void' ? '<p class="neg">ابطال شده</p>' : `<div class="stagebar">${flow.map((s2, i) => `<span class="sg ${i < ci ? 'past' : i === ci ? 'cur' : ''}">${FUL[s2]}</span>`).join('<i></i>')}</div>
+      <div class="row-actions" style="justify-content:flex-start;margin-top:8px">${nxt ? `<button class="btn good" data-act="ful" data-id="${o.id}" data-to="${nxt}">مرحله‌ی بعد: ${FUL[nxt]} ←</button>` : ''}${flow.map((s) => `<button class="btn small ${o.fulfilment === s ? '' : 'ghost'}" data-act="ful" data-id="${o.id}" data-to="${s}">${FUL[s]}</button>`).join('')}
       ${isManager() ? `<button class="btn small bad" data-act="void" data-id="${o.id}">ابطال</button>` : ''}</div>`}</div>`;
   };
   return `${st ? `<div class="card" style="margin-bottom:14px"><h3>تنظیمات فروشگاه آنلاین</h3><form id="settingsForm"><div class="kv">
@@ -183,7 +183,7 @@ async function poll() {
     const { new_orders } = await api('/api/online/count');
     S.newOnline = new_orders;
     const b = $('#onlineBadge'); if (b) { b.textContent = nf.format(new_orders); b.classList.toggle('hidden', !new_orders); }
-    if (lastNew !== null && new_orders > lastNew) { beep(); toast('سفارش آنلاین جدید رسید'); if (S.tab === 'online' && $('#modal').classList.contains('hidden')) bg(); }
+    if (lastNew !== null && new_orders > lastNew) { beep(); toast('سفارش آنلاین جدید رسید'); if (['online', 'silos', 'pos'].includes(S.tab) && $('#modal').classList.contains('hidden')) bg(); }
     lastNew = new_orders;
   } catch { /* offline: try again next tick */ }
 }
