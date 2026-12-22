@@ -58,7 +58,7 @@ async function doLogin(pin) {
 }
 
 // ---------- shell ----------
-const TABS = [['pos', 'صندوق'], ['online', 'سفارش آنلاین'], ['shift', 'شیفت'], ['silos', 'سیلوها'], ['customers', 'مشتریان'], ['cheques', 'چک‌ها', true], ['calendar', 'تقویم', true],
+const TABS = [['pos', 'صندوق'], ['online', 'سفارش آنلاین'], ['shift', 'شیفت'], ['silos', 'سیلوها'], ['warehouse', 'انبار', true], ['customers', 'مشتریان'], ['cheques', 'چک‌ها', true], ['calendar', 'تقویم', true],
   ['reports', 'گزارش', true], ['products', 'محصولات', true], ['backup', 'بک‌آپ و لاگ', true]];
 async function render() {
   const app = $('#app');
@@ -93,7 +93,7 @@ VIEWS.pos = async () => {
         <div class="total"><span>جمع</span><span>${money(total)}</span></div>
         <div class="pay"><button class="btn good" data-act="pay" data-id="cash" ${lines.length && S.shift ? '' : 'disabled'}>پرداخت نقد</button><button class="btn" data-act="pay" data-id="card" ${lines.length && S.shift ? '' : 'disabled'}>کارتخوان</button>
         <button class="btn ghost" style="grid-column:1/-1" data-act="pay" data-id="credit" ${lines.length && S.shift ? '' : 'disabled'}>نسیه (حساب مشتری)</button></div>
-        ${lines.length ? '<button class="btn ghost small" style="margin-top:10px" data-act="clear">پاک کردن سفارش</button>' : ''}</div></div>`;
+        ${lines.length ? '<button class="btn ghost small" style="margin-top:10px" data-act="clear">پاک کردن سفارش</button>' : ''}<button class="btn ghost small" style="margin-top:10px" data-act="termCfg">⚙️ کارتخوان${localStorage.getItem('term') ? ' ✓' : ''}</button></div></div>`;
 };
 
 VIEWS.shift = async () => {
@@ -204,7 +204,7 @@ const A = {
   adjust: ({ id }) => stockMove(id, 'adjust', 'اصلاح پس از شمارش', 'مقدار واقعی موجود در سیلو'),
   moves: async ({ id }) => {
     const m = await api(`/api/stock/${id}/movements`); const it = S.stock.find((x) => x.id === Number(id));
-    const R = { sale: 'فروش', purchase: 'خرید/پر کردن', waste: 'ضایعات', adjust: 'اصلاح شمارش', void: 'ابطال سفارش' };
+    const R = { sale: 'فروش', purchase: 'خرید/پر کردن', waste: 'ضایعات', adjust: 'اصلاح شمارش', void: 'ابطال سفارش', refill: 'پر شدن از انبار' };
     modal('تاریخچه: ' + esc(it.name), `<table>${m.map((x) => `<tr><td>${fdt(x.created_at)}</td><td>${R[x.reason] || x.reason}</td><td>${signed(x.delta)}</td></tr>`).join('') || '<tr><td>حرکتی ثبت نشده</td></tr>'}</table>`, { ok: 'بستن', cancel: false });
   },
   newSilo: () => modal('سیلوی جدید', `<label>نام</label><input name="name" required><label>واحد</label><select name="unit"><option value="g">گرم</option><option value="ml">میلی‌لیتر</option><option value="pcs">عدد</option></select>
@@ -223,11 +223,11 @@ const A = {
   },
 };
 const PAY_LABEL = { cash: 'نقد', card: 'کارت', credit: 'نسیه', online: 'آنلاین' };
-async function submitOrder(method, customer) {
+async function submitOrder(method, customer, payment_ref) {
   const items = [...S.cart].map(([product_id, qty]) => ({ product_id, qty }));
   const lines = [...S.cart].map(([pid, q]) => ({ p: S.products.find((x) => x.id === pid), q }));
   try {
-    const r = await api('/api/orders', 'POST', { items, payment_method: method, customer_id: customer?.id });
+    const r = await api('/api/orders', 'POST', { items, payment_method: method, customer_id: customer?.id, payment_ref });
     S.cart.clear();
     modal('سفارش ثبت شد', `<div id="receipt-print" class="receipt"><p><b>فیش شماره ${nf.format(r.id)}</b><br>${fdt(new Date().toISOString())}${customer ? `<br>مشتری: ${esc(customer.name)}` : ''}</p>
       ${lines.map((l) => `<div style="display:flex;justify-content:space-between"><span>${esc(l.p.name)} × ${nf.format(l.q)}</span><span>${money(l.p.price * l.q)}</span></div>`).join('')}

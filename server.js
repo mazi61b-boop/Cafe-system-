@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import registerCredit from './credit.js';
+import registerWarehouse from './warehouse.js';
 import registerShop from './shop.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -90,6 +91,7 @@ CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, channel);
   for (const c of ['credit_sales', 'cash_collected', 'card_collected'])
     if (!cols('shifts').includes(c)) db.exec(`ALTER TABLE shifts ADD COLUMN ${c} INTEGER`);
   if (!cols('order_items').includes('grind')) db.exec('ALTER TABLE order_items ADD COLUMN grind TEXT');
+  if (!cols('orders').includes('payment_ref')) db.exec('ALTER TABLE orders ADD COLUMN payment_ref TEXT');
   if (!cols('orders').includes('stage_log')) db.exec('ALTER TABLE orders ADD COLUMN stage_log TEXT');
 }
 
@@ -373,8 +375,8 @@ route('POST', '/api/orders', ANY, ({ body, user }) => tx(() => {
       throw bad(`سقف اعتبار پر می‌شود (مانده: ${bal}، سقف: ${customer.credit_limit})`, 409);
   }
   const t = now();
-  const oid = Number(db.prepare('INSERT INTO orders(shift_id,channel,total,payment_method,user_id,customer_id,created_at,paid_at) VALUES(?,?,?,?,?,?,?,?)')
-    .run(shift.id, 'pos', total, body.payment_method, user.id, customer?.id ?? null, t, t).lastInsertRowid);
+  const oid = Number(db.prepare('INSERT INTO orders(shift_id,channel,total,payment_method,user_id,customer_id,created_at,paid_at,payment_ref) VALUES(?,?,?,?,?,?,?,?,?)')
+    .run(shift.id, 'pos', total, body.payment_method, user.id, customer?.id ?? null, t, t, body.payment_method === 'card' && body.payment_ref ? String(body.payment_ref).slice(0, 40) : null).lastInsertRowid);
   saveLines(oid, lines);
   for (const [id, q] of need) addMovement(id, -q, 'sale', String(oid), user.id);
   if (customer) {
@@ -427,8 +429,10 @@ route('GET', '/api/backups/:name', M, ({ params }) => {
 route('GET', '/api/audit', M, () => db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100').all());
 
 // ---------- phase 2 modules ----------
+const hooks = { after: [] };
 const ctx = { db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, components, addMovement, currentShift,
-  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView, GRINDS };
+  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView, GRINDS, hooks };
+registerWarehouse(ctx);
 registerCredit(ctx);
 registerShop(ctx);
 
@@ -462,6 +466,7 @@ const server = http.createServer(async (req, res) => {
       const m = url.pathname.match(r.re);
       const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
       const out = await r.handler({ params, body, user, query: url.searchParams, req });
+      if (req.method !== 'GET') for (const f of hooks.after) f();
       if (out?.__file) {
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${out.name}"` });
         return fs.createReadStream(out.__file).pipe(res);
