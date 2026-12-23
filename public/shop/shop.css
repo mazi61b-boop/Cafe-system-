@@ -107,3 +107,20 @@ label.grind { margin: 8px 0 0; font-size: 13px; } label.grind select { padding: 
 @keyframes spin { to { transform: rotate(360deg); } } @keyframes wob { 50% { transform: rotate(-14deg); } 0%,100% { transform: rotate(14deg); } }
 @keyframes bump { 50% { transform: translateY(-4px) scale(1.1); } } @keyframes drive { 50% { transform: translateX(-5px); } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+
+/* ---- ویترین تجهیزات ---- */
+.gearban { display: block; margin: 0 0 12px; padding: 12px 14px; border-radius: 14px; background: linear-gradient(135deg, #f6e3c8, #efd0a6); color: #4a2f1f; text-decoration: none; font-size: 14px; border: 1px dashed #b98a58; }
+.ggrid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 12px; }
+.gcard { background: var(--card); border-radius: 16px; overflow: hidden; text-decoration: none; color: inherit; box-shadow: var(--shadow); display: flex; flex-direction: column; transition: transform .15s; }
+.gcard:active { transform: scale(.98); }
+.gph { position: relative; aspect-ratio: 1; background: radial-gradient(circle at 30% 25%, #fff, #efe0ca); display: grid; place-items: center; font-size: 48px; overflow: hidden; }
+.gph img { width: 100%; height: 100%; object-fit: cover; } .gph.big { aspect-ratio: 4/3; border-radius: 16px; }
+.gph em { position: absolute; top: 8px; right: 8px; background: #c0392b; color: #fff; font-style: normal; font-size: 12px; padding: 2px 10px; border-radius: 999px; }
+.gtx { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 3px; } .gtx small { color: var(--mute); } .gtx b { font-size: 14px; line-height: 1.5; }
+.gp { color: var(--brand); font-weight: 700; } .gp.big { font-size: 22px; margin-bottom: 8px; }
+.gal { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory; margin-bottom: 12px; }
+.gal img, .gal .gph { flex: 0 0 100%; scroll-snap-align: center; aspect-ratio: 4/3; object-fit: cover; border-radius: 16px; background: #efe0ca; }
+.gspec { width: 100%; border-collapse: collapse; margin: 10px 0 14px; } .gspec td { padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: 14px; } .gspec td:first-child { color: var(--mute); width: 40%; }
+.gst { display: inline-block; font-size: 12px; padding: 3px 10px; border-radius: 999px; background: #eee3d3; } .gst.sold { background: #dcebdf; color: #2f6b47; } .gst.cancelled { background: #f6dcd7; color: #a63626; } .gst.contacted { background: #fff1db; color: #8a5a20; }
+.back { color: var(--brand); text-decoration: none; }
+@media (min-width: 700px) { .ggrid { grid-template-columns: repeat(4, 1fr); } }

@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import registerCredit from './credit.js';
+import registerEquipment from './equipment.js';
 import registerWarehouse from './warehouse.js';
 import registerShop from './shop.js';
 
@@ -433,6 +434,7 @@ const hooks = { after: [] };
 const ctx = { db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, components, addMovement, currentShift,
   balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView, GRINDS, hooks };
 registerWarehouse(ctx);
+registerEquipment(ctx);
 registerCredit(ctx);
 registerShop(ctx);
 
@@ -440,7 +442,7 @@ registerShop(ctx);
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
   '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
 const PUB = path.join(__dirname, 'public');
-const MAX_BODY = 200 * 1024;
+const MAX_BODY = 480 * 1024;
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -471,6 +473,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${out.name}"` });
         return fs.createReadStream(out.__file).pipe(res);
       }
+      if (out?.__bin) { res.writeHead(200, { 'Content-Type': out.mime, 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff' }); return res.end(out.__bin); }
       if (out?.__redirect) { res.writeHead(302, { Location: out.__redirect }); return res.end(); }
       if (out?.__html) { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(out.__html); }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });

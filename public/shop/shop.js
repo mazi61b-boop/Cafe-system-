@@ -59,7 +59,7 @@ async function viewMenu() {
   await loadBase();
   const cats = [...new Set(MENU.map((m) => m.category))];
   if (!cat || !cats.includes(cat)) cat = cats.includes('نوشیدنی') ? 'نوشیدنی' : cats[0];
-  $('#view').innerHTML = `<div class="board"><span>منوی امروز</span><small>تازه، برشته و داغ ☕</small><i class="steam"><b></b><b></b><b></b></i></div><div class="cats">${cats.map((c) => `<button class="chip ${c === cat ? 'on' : ''}" data-act="cat" data-id="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+  $('#view').innerHTML = `<div class="board"><span>منوی امروز</span><small>تازه، برشته و داغ ☕</small><i class="steam"><b></b><b></b><b></b></i></div><a class="gearban" href="#/gear">🛍️ ویترین تجهیزات کافه: دستگاه اسپرسو، آسیاب و لوازم <b>←</b></a><div class="cats">${cats.map((c) => `<button class="chip ${c === cat ? 'on' : ''}" data-act="cat" data-id="${esc(c)}">${esc(c)}</button>`).join('')}</div>
     ${MENU.filter((m) => m.category === cat).map((m) => { const q = store.cart[m.id] || 0;
       return `<div class="item ${m.available ? '' : 'off'}"><div class="ico">${icon(m)}</div><div class="info"><div class="n">${esc(m.name)}</div><div class="p">${money(m.price)}</div></div>
       ${!m.available ? '<span class="mute">ناموجود</span>' : q ? `<div class="qty"><button class="minus" data-act="dec" data-id="${m.id}">−</button><b>${nf.format(q)}</b><button data-act="inc" data-id="${m.id}">+</button></div>` : `<button class="add" data-act="inc" data-id="${m.id}" aria-label="افزودن">+</button>`}</div>`; }).join('') || '<p class="mute">منو خالی است.</p>'}`;
@@ -180,6 +180,7 @@ async function route() {
     if (path === '/' || path === '') await viewMenu();
     else if (path === '/cart') await viewCart();
     else if (path === '/account') await viewAccount();
+    else if (path.startsWith('/gear')) await viewGear(path);
     else if (path.startsWith('/order/')) { if (!MENU.length) await loadBase(); await viewOrder(path.split('/')[2], failed); }
     else await viewMenu();
   } catch (e) { $('#view').innerHTML = `<div class="card err">${esc(e.message)}</div>`; }

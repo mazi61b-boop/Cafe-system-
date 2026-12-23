@@ -58,7 +58,7 @@ async function doLogin(pin) {
 }
 
 // ---------- shell ----------
-const TABS = [['pos', 'صندوق'], ['online', 'سفارش آنلاین'], ['shift', 'شیفت'], ['silos', 'سیلوها'], ['warehouse', 'انبار', true], ['customers', 'مشتریان'], ['cheques', 'چک‌ها', true], ['calendar', 'تقویم', true],
+const TABS = [['pos', 'صندوق'], ['online', 'سفارش آنلاین'], ['shift', 'شیفت'], ['silos', 'سیلوها'], ['warehouse', 'انبار', true], ['gear', 'ویترین تجهیزات', true], ['customers', 'مشتریان'], ['cheques', 'چک‌ها', true], ['calendar', 'تقویم', true],
   ['reports', 'گزارش', true], ['products', 'محصولات', true], ['backup', 'بک‌آپ و لاگ', true]];
 async function render() {
   const app = $('#app');

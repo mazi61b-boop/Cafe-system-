@@ -47,3 +47,8 @@ input, select { border-radius: 12px; background: #fffdf8; }
 .posdev .scr small { display: block; font-size: 12px; font-weight: 400; }
 .dots { display: flex; gap: 8px; justify-content: center; } .dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--caramel); animation: dotp 1.2s infinite; }
 .dots i:nth-child(2) { animation-delay: .2s; } .dots i:nth-child(3) { animation-delay: .4s; } @keyframes dotp { 0%,80%,100% { transform: scale(.5); opacity: .4; } 40% { transform: scale(1); opacity: 1; } }
+.gcardS .gthumb { height: 120px; border-radius: 12px; background: radial-gradient(circle at 30% 25%, #fff, #efe0ca); display: grid; place-items: center; font-size: 40px; overflow: hidden; margin-bottom: 8px; }
+.gthumb img { width: 100%; height: 100%; object-fit: cover; }
+.greq { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.greq.new { background: linear-gradient(90deg, rgba(201,138,75,.12), transparent); padding-inline: 8px; border-radius: 10px; }
+.gimgs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; } .gimgs div { width: 96px; text-align: center; } .gimgs img { width: 96px; height: 96px; object-fit: cover; border-radius: 10px; display: block; margin-bottom: 4px; }
