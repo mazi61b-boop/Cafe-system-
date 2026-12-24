@@ -17,7 +17,9 @@ const signed = (n) => `<span class="${n < 0 ? 'neg' : n > 0 ? 'pos-n' : ''}">${n
 // loose coffee sold by weight: cart qty = grams
 const lt = (p, q) => (p.type === 'bulk' ? Weight.priceFor(p.price, q) : p.price * q);
 const qtl = (p, q) => (p.type === 'bulk' ? Weight.describe(q) : '× ' + nf.format(q));
-const S = { token: sessionStorage.getItem('token'), user: JSON.parse(sessionStorage.getItem('user') || 'null'), tab: 'pos', cat: null, cart: new Map(), products: [], stock: [], shift: null };
+// discount on the current register order: {type:'percent'|'amount', value, approver?}
+const discOf = (gross) => (!S.disc ? 0 : Math.min(gross, S.disc.type === 'percent' ? Math.round((gross * S.disc.value) / 100) : Math.round(S.disc.value)));
+const S = { token: sessionStorage.getItem('token'), user: JSON.parse(sessionStorage.getItem('user') || 'null'), tab: 'pos', cat: null, cart: new Map(), products: [], stock: [], shift: null, disc: null };
 
 async function api(path, method = 'GET', body) {
   const res = await fetch(path, { method, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (S.token || '') }, body: body ? JSON.stringify(body) : undefined });
@@ -94,8 +96,10 @@ VIEWS.pos = async () => {
       <div class="card"><h3>سفارش جاری</h3>${lines.length ? lines.map((l) => `<div class="cart-row"><span class="nm">${esc(l.p.name)}<br><small>${money(lt(l.p, l.q))}</small></span>
         <span class="qty"><button data-act="dec" data-id="${l.p.id}">−</button><b>${l.p.type === 'bulk' ? Weight.describe(l.q) : nf.format(l.q)}</b><button data-act="add" data-id="${l.p.id}">+</button></span></div>`).join('') : '<p style="color:var(--mute)">محصولی انتخاب نشده</p>'}
         <div class="total"><span>جمع</span><span>${money(total)}</span></div>
+        ${S.disc && lines.length ? `<div class="total"><span>تخفیف ${S.disc.type === 'percent' ? nf.format(S.disc.value) + '٪' : ''} <button class="btn small ghost" data-act="discount" data-id="off">✕</button></span><span>− ${money(discOf(total))}</span></div><div class="total"><span><b>قابل پرداخت</b></span><span><b>${money(total - discOf(total))}</b></span></div>` : ''}
         <div class="pay"><button class="btn good" data-act="pay" data-id="cash" ${lines.length && S.shift ? '' : 'disabled'}>پرداخت نقد</button><button class="btn" data-act="pay" data-id="card" ${lines.length && S.shift ? '' : 'disabled'}>کارتخوان</button>
-        <button class="btn ghost" style="grid-column:1/-1" data-act="pay" data-id="credit" ${lines.length && S.shift ? '' : 'disabled'}>نسیه (حساب مشتری)</button></div>
+        <button class="btn" data-act="pay" data-id="split" ${lines.length && S.shift ? '' : 'disabled'}>نقد + کارت</button><button class="btn ghost" data-act="pay" data-id="credit" ${lines.length && S.shift ? '' : 'disabled'}>نسیه</button>
+        <button class="btn ghost" data-act="discount" ${lines.length ? '' : 'disabled'}>🏷️ تخفیف</button><button class="btn ghost" data-act="returns" ${S.shift ? '' : 'disabled'}>↩️ مرجوعی</button></div>
         ${lines.length ? '<button class="btn ghost small" style="margin-top:10px" data-act="clear">پاک کردن سفارش</button>' : ''}<button class="btn ghost small" style="margin-top:10px" data-act="termCfg">⚙️ کارتخوان${localStorage.getItem('term') ? ' ✓' : ''}</button></div></div>`;
 };
 
@@ -114,7 +118,8 @@ VIEWS.shift = async () => {
       <div><small>نوشیدنی</small><b>${money(cur.sales_by_type.drink || 0)}</b></div><div><small>دان و پودر</small><b>${money(cur.sales_by_type.retail || 0)}</b></div>
       <div><small>فروش نسیه</small><b>${money(cur.credit_sales_now)}</b></div><div><small>وصول نقد از مشتریان</small><b>${money(cur.cash_collected_now)}</b></div>
       <div><small>وصول کارتی از مشتریان</small><b>${money(cur.card_collected_now)}</b></div>
-      <div><small>ابطال‌شده</small><b>${nf.format(cur.voided_count)}</b></div></div>
+      <div><small>ابطال‌شده</small><b>${nf.format(cur.voided_count)}</b></div><div><small>تخفیف‌ها</small><b>${money(cur.discount_total)}</b></div>
+      <div><small>مرجوعی (${nf.format(cur.returns_count)})</small><b>${money(cur.returns_total)}</b></div></div>
       <h3 style="margin-top:18px">بستن صندوق</h3><form id="closeShift"><label>نقد شمرده‌شده‌ی داخل کشو (تومان)</label><input name="counted_cash" inputmode="numeric" required>
       <button class="btn bad" style="margin-top:12px">بستن شیفت و تحویل</button></form></div>
       <div class="card" style="margin-top:14px"><h3>سفارش‌های این شیفت</h3>${ordersTable(d.orders)}</div>`;
@@ -143,8 +148,8 @@ VIEWS.silos = async () => {
 VIEWS.reports = async () => {
   const [daily, top] = await Promise.all([api('/api/reports/daily'), api('/api/reports/top')]);
   const max = Math.max(1, ...daily.map((d) => d.total));
-  return `<div class="card"><h3>فروش روزانه (۱۴ روز اخیر)</h3><table><tr><th>روز</th><th>سفارش</th><th>نوشیدنی</th><th>دان و پودر</th><th>جمع</th><th style="width:25%"></th></tr>
-    ${daily.map((d) => `<tr><td>${fday(d.day)}</td><td>${nf.format(d.orders)}</td><td>${money(d.drinks)}</td><td>${money(d.retail)}</td><td><b>${money(d.total)}</b></td><td><div class="bar"><i style="width:${(d.total / max) * 100}%"></i></div></td></tr>`).join('') || '<tr><td colspan="6">هنوز فروشی ثبت نشده</td></tr>'}</table></div>
+  return `<div class="card"><h3>فروش روزانه (۱۴ روز اخیر)</h3><table><tr><th>روز</th><th>سفارش</th><th>نوشیدنی</th><th>دان و پودر</th><th>تخفیف</th><th>مرجوعی</th><th>خالص</th><th style="width:25%"></th></tr>
+    ${daily.map((d) => `<tr><td>${fday(d.day)}</td><td>${nf.format(d.orders)}</td><td>${money(d.drinks)}</td><td>${money(d.retail)}</td><td>${d.discounts ? money(d.discounts) : '—'}</td><td>${d.returns ? money(d.returns) : '—'}</td><td><b>${money(d.total)}</b></td><td><div class="bar"><i style="width:${(d.total / max) * 100}%"></i></div></td></tr>`).join('') || '<tr><td colspan="6">هنوز فروشی ثبت نشده</td></tr>'}</table></div>
     <div class="card" style="margin-top:14px"><h3>پرفروش‌ترین‌ها</h3><table><tr><th>محصول</th><th>تعداد</th><th>فروش</th></tr>
     ${top.map((t) => `<tr><td>${esc(t.name)}</td><td>${nf.format(t.qty)}</td><td>${money(t.total)}</td></tr>`).join('') || '<tr><td colspan="3">—</td></tr>'}</table></div>`;
 };
@@ -200,7 +205,7 @@ const A = {
     S.cart.set(p.id, cur + 1); await refreshMain();
   },
   dec: async ({ id }) => { const k = Number(id); const isBulk = S.products.find((x) => x.id === k)?.type === 'bulk'; const q = isBulk ? 0 : (S.cart.get(k) || 0) - 1; q > 0 ? S.cart.set(k, q) : S.cart.delete(k); await refreshMain(); },
-  clear: async () => { S.cart.clear(); await refreshMain(); },
+  clear: async () => { S.cart.clear(); S.disc = null; await refreshMain(); },
   pay: async ({ id }) => (id === 'credit' ? creditPicker() : submitOrder(id)),
   void: async ({ id }) => modal('ابطال سفارش', `<p>سفارش ${nf.format(id)} ابطال شود و مواد به سیلوها برگردد؟</p>`, { ok: 'ابطال', onOk: async () => { await api(`/api/orders/${id}/void`, 'POST'); toast('ابطال شد'); await refreshMain(); } }),
   receive: ({ id }) => stockMove(id, 'receive', 'پر کردن سیلو', 'مقدار اضافه‌شده'),
@@ -208,7 +213,7 @@ const A = {
   adjust: ({ id }) => stockMove(id, 'adjust', 'اصلاح پس از شمارش', 'مقدار واقعی موجود در سیلو'),
   moves: async ({ id }) => {
     const m = await api(`/api/stock/${id}/movements`); const it = S.stock.find((x) => x.id === Number(id));
-    const R = { sale: 'فروش', purchase: 'خرید/پر کردن', waste: 'ضایعات', adjust: 'اصلاح شمارش', void: 'ابطال سفارش', refill: 'پر شدن از انبار' };
+    const R = { sale: 'فروش', purchase: 'خرید/پر کردن', waste: 'ضایعات', adjust: 'اصلاح شمارش', void: 'ابطال سفارش', return: 'مرجوعی', refill: 'پر شدن از انبار' };
     modal('تاریخچه: ' + esc(it.name), `<table>${m.map((x) => `<tr><td>${fdt(x.created_at)}</td><td>${R[x.reason] || x.reason}</td><td>${signed(x.delta)}</td></tr>`).join('') || '<tr><td>حرکتی ثبت نشده</td></tr>'}</table>`, { ok: 'بستن', cancel: false });
   },
   newSilo: () => modal('سیلوی جدید', `<label>نام</label><input name="name" required><label>واحد</label><select name="unit"><option value="g">گرم</option><option value="ml">میلی‌لیتر</option><option value="pcs">عدد</option></select>
@@ -227,15 +232,17 @@ const A = {
   },
 };
 const PAY_LABEL = { cash: 'نقد', card: 'کارت', credit: 'نسیه', online: 'آنلاین' };
-async function submitOrder(method, customer, payment_ref) {
+async function submitOrder(method, customer, payment_ref, extra = {}) {
   const items = [...S.cart].map(([product_id, qty]) => ({ product_id, qty }));
   const lines = [...S.cart].map(([pid, q]) => ({ p: S.products.find((x) => x.id === pid), q }));
   try {
-    const r = await api('/api/orders', 'POST', { items, payment_method: method, customer_id: customer?.id, payment_ref });
-    S.cart.clear();
+    const gross = lines.reduce((s, l) => s + lt(l.p, l.q), 0), disc = discOf(gross);
+    const r = await api('/api/orders', 'POST', { items, payment_method: method, customer_id: customer?.id, payment_ref, ...extra, ...(disc ? { discount: { type: S.disc.type, value: S.disc.value }, approver: S.disc.approver } : {}) });
+    S.cart.clear(); S.disc = null;
     modal('سفارش ثبت شد', `<div id="receipt-print" class="receipt"><p><b>فیش شماره ${nf.format(r.id)}</b><br>${fdt(new Date().toISOString())}${customer ? `<br>مشتری: ${esc(customer.name)}` : ''}</p>
       ${lines.map((l) => `<div style="display:flex;justify-content:space-between"><span>${esc(l.p.name)} ${qtl(l.p, l.q)}</span><span>${money(lt(l.p, l.q))}</span></div>`).join('')}
-      <hr><div style="display:flex;justify-content:space-between"><b>جمع (${PAY_LABEL[method]})</b><b>${money(r.total)}</b></div>
+      ${r.discount ? `<div style="display:flex;justify-content:space-between"><span>تخفیف</span><span>− ${money(r.discount)}</span></div>` : ''}${method === 'split' ? `<div style="display:flex;justify-content:space-between"><span>نقد</span><span>${money(extra.cash_amount)}</span></div><div style="display:flex;justify-content:space-between"><span>کارت</span><span>${money(r.total - extra.cash_amount)}</span></div>` : ''}
+      <hr><div style="display:flex;justify-content:space-between"><b>جمع (${PAY_LABEL[method] || 'نقد + کارت'})</b><b>${money(r.total)}</b></div>
       ${r.customer_balance !== undefined ? `<div style="display:flex;justify-content:space-between"><span>مانده‌ی حساب</span><span>${money(r.customer_balance)}</span></div>` : ''}</div>
       ${r.low_stock.length ? `<p class="neg">هشدار کمبود: ${r.low_stock.map(esc).join('، ')}</p>` : ''}`, { ok: 'چاپ فیش', cancel: true, onOk: () => { window.print(); return false; } });
     await refreshMain();

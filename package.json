@@ -4,5 +4,5 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.5" },
-  "scripts": { "start": "node --no-warnings server.js", "test": "node --no-warnings test.mjs && node --no-warnings test2.mjs && node --no-warnings test3.mjs && node --no-warnings test4.mjs && node --no-warnings test5.mjs && node --no-warnings test6.mjs" }
+  "scripts": { "start": "node --no-warnings server.js", "test": "node --no-warnings test.mjs && node --no-warnings test2.mjs && node --no-warnings test3.mjs && node --no-warnings test4.mjs && node --no-warnings test5.mjs && node --no-warnings test6.mjs && node --no-warnings test7.mjs" }
 }

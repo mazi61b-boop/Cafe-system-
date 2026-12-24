@@ -34,12 +34,12 @@ const PM_FA = { cash: 'نقد', card: 'کارت', credit: 'نسیه' };
 VIEWS.staff = async () => {
   const [from, to] = RANGES[S.range][1]();
   const [rep, users] = await Promise.all([api(`/api/reports/staff?from=${from}&to=${to}`), api('/api/users')]);
-  const tot = rep.staff.reduce((a, r) => a + r.total, 0);
+  const tot = rep.staff.reduce((a, r) => a + r.net, 0);
   return `<div class="cats">${Object.entries(RANGES).map(([k, v]) => `<button class="chip ${S.range === k ? 'active' : ''}" data-act="range" data-id="${k}">${v[0]}</button>`).join('')}</div>
     <div class="card"><h3>فروش به تفکیک صندوقدار <small style="color:var(--mute)">(جمع: ${money(tot)})</small></h3>
-    <table><tr><th>نام</th><th>سفارش</th><th>نقد</th><th>کارت</th><th>نسیه</th><th>جمع فروش</th><th>ابطال</th><th></th></tr>
-    ${rep.staff.map((r) => `<tr><td>${esc(r.name)}<br><small class="mute">${ROLE_FA[r.role]}</small></td><td>${nf.format(r.orders)}</td><td>${money(r.cash)}</td><td>${money(r.card)}</td><td>${money(r.credit)}</td><td><b>${money(r.total)}</b></td>
-    <td>${r.voids ? `<span class="neg">${nf.format(r.voids)} (${money(r.void_total)})</span>` : '—'}</td><td><button class="btn small ghost" data-act="staffDetail" data-id="${r.id}">جزئیات</button></td></tr>`).join('') || '<tr><td colspan="8">—</td></tr>'}</table></div>
+    <table><tr><th>نام</th><th>سفارش</th><th>نقد</th><th>کارت</th><th>نسیه</th><th>جمع فروش</th><th>تخفیف</th><th>مرجوعی</th><th>خالص</th><th>ابطال</th><th></th></tr>
+    ${rep.staff.map((r) => `<tr><td>${esc(r.name)}<br><small class="mute">${ROLE_FA[r.role]}</small></td><td>${nf.format(r.orders)}</td><td>${money(r.cash)}</td><td>${money(r.card)}</td><td>${money(r.credit)}</td><td>${money(r.total)}</td><td>${r.discounts ? money(r.discounts) : '—'}</td><td>${r.returns ? `<span class="neg">${nf.format(r.returns)} (${money(r.returns_total)})</span>` : '—'}</td><td><b>${money(r.net)}</b></td>
+    <td>${r.voids ? `<span class="neg">${nf.format(r.voids)} (${money(r.void_total)})</span>` : '—'}</td><td><button class="btn small ghost" data-act="staffDetail" data-id="${r.id}">جزئیات</button></td></tr>`).join('') || '<tr><td colspan="11">—</td></tr>'}</table></div>
     <div class="card" style="margin-top:14px"><h3>شیفت‌ها</h3><table><tr><th>#</th><th>صندوقدار</th><th>شروع</th><th>پایان</th><th>سفارش</th><th>فروش</th><th>اختلاف صندوق</th></tr>
     ${rep.shifts.map((s) => `<tr><td>${nf.format(s.id)}</td><td>${esc(s.user_name)}</td><td>${fdt(s.opened_at)}</td><td>${s.closed_at ? fdt(s.closed_at) : '<b>باز</b>'}</td><td>${nf.format(s.orders)}</td><td>${money(s.sales)}</td>
     <td>${s.status === 'closed' ? (s.diff ? `<span class="neg">${money(s.diff)}</span>` : 'صحیح') : '—'}</td></tr>`).join('') || '<tr><td colspan="7">شیفتی نیست</td></tr>'}</table></div>

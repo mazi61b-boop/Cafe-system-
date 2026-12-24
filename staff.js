@@ -52,18 +52,21 @@ export default function registerStaff({ db, route, tx, bad, audit, now, M, ANY, 
     const rows = db.prepare(`SELECT u.id, u.name, u.role, u.active,
         COUNT(CASE WHEN o.status='paid' THEN 1 END) orders,
         COALESCE(SUM(CASE WHEN o.status='paid' THEN o.total END),0) total,
-        COALESCE(SUM(CASE WHEN o.status='paid' AND o.payment_method='cash' THEN o.total END),0) cash,
-        COALESCE(SUM(CASE WHEN o.status='paid' AND o.payment_method='card' THEN o.total END),0) card,
+        COALESCE(SUM(CASE WHEN o.status='paid' THEN CASE o.payment_method WHEN 'cash' THEN o.total WHEN 'split' THEN o.cash_part END END),0) cash,
+        COALESCE(SUM(CASE WHEN o.status='paid' THEN CASE o.payment_method WHEN 'card' THEN o.total WHEN 'split' THEN o.card_part END END),0) card,
+        COALESCE(SUM(CASE WHEN o.status='paid' THEN o.discount END),0) discounts,
         COALESCE(SUM(CASE WHEN o.status='paid' AND o.payment_method='credit' THEN o.total END),0) credit,
         COUNT(CASE WHEN o.status='void' THEN 1 END) voids,
         COALESCE(SUM(CASE WHEN o.status='void' THEN o.total END),0) void_total
       FROM users u LEFT JOIN orders o ON o.user_id=u.id AND o.channel='pos' AND o.created_at>=? AND o.created_at<?
       GROUP BY u.id ORDER BY total DESC, u.id`).all(from, to);
+    const ret = db.prepare('SELECT user_id, COUNT(*) n, COALESCE(SUM(amount),0) s FROM returns WHERE created_at>=? AND created_at<? GROUP BY user_id').all(from, to);
+    for (const r of rows) { const x = ret.find((y) => y.user_id === r.id); r.returns = x?.n || 0; r.returns_total = x?.s || 0; r.net = r.total - r.returns_total; }
     const shifts = db.prepare(`SELECT s.id, s.user_id, u.name user_name, s.opened_at, s.closed_at, s.status, s.opening_cash, s.counted_cash, s.expected_cash, s.diff,
         (SELECT COALESCE(SUM(total),0) FROM orders WHERE shift_id=s.id AND status='paid' AND channel='pos') sales,
         (SELECT COUNT(*) FROM orders WHERE shift_id=s.id AND status='paid' AND channel='pos') orders
       FROM shifts s JOIN users u ON u.id=s.user_id WHERE s.opened_at>=? AND s.opened_at<? ORDER BY s.id DESC`).all(from, to);
-    return { from: query.from || today(), to: query.to || query.from || today(), staff: rows.filter((r) => r.active || r.orders || r.voids), shifts };
+    return { from: query.from || today(), to: query.to || query.from || today(), staff: rows.filter((r) => r.active || r.orders || r.voids || r.returns), shifts };
   });
 
   // everything one person did in a range (orders + audit log)

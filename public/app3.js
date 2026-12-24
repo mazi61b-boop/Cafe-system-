@@ -103,11 +103,14 @@ Object.assign(A, {
         refreshMain(); } });
   },
 });
-async function cardTerminal() {
-  const cfg = termCfg(); const total = [...S.cart].reduce((s, [id, q]) => s + (S.products.find((x) => x.id === id)?.price || 0) * q, 0); if (!total) return;
+async function cardTerminal(amount, finish) {
+  const cfg = termCfg(); const gross = [...S.cart].reduce((s, [id, q]) => s + lt(S.products.find((x) => x.id === id) || { price: 0 }, q), 0);
+  const total = amount ?? gross - discOf(gross); if (!total) return;
+  finish = finish || ((rrn) => submitOrder('card', null, rrn));
+  S.retry = () => cardTerminal(amount, finish);
   let charge = null, stop = false;
   const box = (h) => { const b = document.querySelector('#modal .termbox'); if (b) b.innerHTML = h; };
-  const failBox = (msg) => box(`<div class="neg" style="font-size:18px">${esc(msg)}</div><div class="row-actions" style="margin-top:12px;justify-content:center"><button class="btn" data-act="pay" data-id="card">تلاش دوباره</button><button class="btn ghost" data-act="payManual">پرداخت شد (دستی)</button></div>`);
+  const failBox = (msg) => box(`<div class="neg" style="font-size:18px">${esc(msg)}</div><div class="row-actions" style="margin-top:12px;justify-content:center"><button class="btn" data-act="retryCard">تلاش دوباره</button><button class="btn ghost" data-act="payManual">پرداخت شد (دستی)</button></div>`);
   modal('پرداخت با کارتخوان', `<div class="termbox" style="text-align:center;padding:10px 0"><div class="posdev"><div class="scr">${nf.format(total)}<small>تومان</small></div></div><p>مبلغ روی کارتخوان ارسال شد.<br><b>از مشتری بخواهید کارت را بکشد و رمز را بزند…</b></p><div class="dots"><i></i><i></i><i></i></div></div>`,
     { ok: 'لغو پرداخت', cancel: false, onOk: async () => { stop = true; if (charge) await tcall(cfg, `/charge/${charge.id}/cancel`, 'POST').catch(() => {}); } });
   try { charge = await tcall(cfg, '/charge', 'POST', { amount: total, ref: 'pos' }); } catch (e) { return failBox(e.message); }
@@ -118,7 +121,7 @@ async function cardTerminal() {
     let c; try { c = await tcall(cfg, '/charge/' + charge.id); } catch (e) { return failBox(e.message); }
     if (c.state === 'approved') {
       closeModal(); toast('پرداخت تأیید شد ✓');
-      await submitOrder('card', null, c.rrn);
+      await finish(c.rrn);
       if (S.cart.size) modal('توجه', `<p class="neg"><b>پرداخت از کارت انجام شد ولی ثبت سفارش خطا داد.</b><br>کد پیگیری: ${esc(c.rrn || '—')}<br>مبلغ را به مشتری برگردانید یا سفارش را دوباره ثبت کنید.</p>`, { cancel: false, ok: 'باشه' });
       return;
     }

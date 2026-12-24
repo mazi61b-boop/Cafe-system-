@@ -11,6 +11,7 @@ import registerEquipment from './equipment.js';
 import registerWarehouse from './warehouse.js';
 import registerShop from './shop.js';
 import registerStaff from './staff.js';
+import registerSales from './sales.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -24,10 +25,11 @@ db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 // status: pending_payment/expired only exist for online orders waiting on the gateway.
 const ordersDDL = (name) => `CREATE TABLE IF NOT EXISTS ${name}(
   id INTEGER PRIMARY KEY, shift_id INTEGER REFERENCES shifts(id), channel TEXT NOT NULL DEFAULT 'pos',
-  total INTEGER NOT NULL, payment_method TEXT NOT NULL CHECK(payment_method IN ('cash','card','credit','online')),
+  total INTEGER NOT NULL, payment_method TEXT NOT NULL CHECK(payment_method IN ('cash','card','credit','online','split')),
   status TEXT NOT NULL DEFAULT 'paid' CHECK(status IN ('paid','void','pending_payment','expired')),
   user_id INTEGER, customer_id INTEGER, fulfilment TEXT, delivery_type TEXT, address TEXT,
   delivery_fee INTEGER NOT NULL DEFAULT 0, note TEXT, authority TEXT, ref_id TEXT,
+  stage_log TEXT, payment_ref TEXT, discount INTEGER NOT NULL DEFAULT 0, cash_part INTEGER, card_part INTEGER, discount_by TEXT,
   created_at TEXT NOT NULL, paid_at TEXT)`;
 
 db.exec(`
@@ -73,6 +75,11 @@ CREATE TABLE IF NOT EXISTS cheques(
   status TEXT NOT NULL DEFAULT 'received' CHECK(status IN ('received','deposited','cleared','bounced')),
   created_at TEXT NOT NULL, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS returns(
+  id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, shift_id INTEGER, user_id INTEGER, approved_by TEXT,
+  amount INTEGER NOT NULL, method TEXT NOT NULL, restock INTEGER NOT NULL DEFAULT 0, note TEXT, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS return_items(
+  id INTEGER PRIMARY KEY, return_id INTEGER NOT NULL REFERENCES returns(id), order_item_id INTEGER NOT NULL, qty INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_ledger_customer ON ledger(customer_id);
 CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, channel);
 `);
@@ -90,6 +97,13 @@ CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, channel);
       COMMIT; PRAGMA foreign_keys = ON;`);
   }
   const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+  if (!db.prepare("SELECT sql FROM sqlite_master WHERE name='orders'").get().sql.includes("'split'")) { // split cash+card payments
+    const have = cols('orders'), want = cols('orders'); db.exec(`${ordersDDL('orders_new')}`);
+    const common = cols('orders_new').filter((c) => have.includes(c)).join(',');
+    db.exec(`PRAGMA foreign_keys = OFF; BEGIN; INSERT INTO orders_new(${common}) SELECT ${common} FROM orders;
+      DROP TABLE orders; ALTER TABLE orders_new RENAME TO orders;
+      CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, channel); COMMIT; PRAGMA foreign_keys = ON;`);
+  }
   // allow the loose-by-weight product type in databases created before it existed
   if (!/'bulk'/.test(db.prepare("SELECT sql FROM sqlite_master WHERE name='products'").get().sql)) {
     db.exec(`PRAGMA foreign_keys = OFF; BEGIN;
@@ -175,8 +189,8 @@ const setSetting = (key, value) => db.prepare('INSERT INTO settings(key,value) V
 
 function shiftSummary(shift) {
   const t = db.prepare(`SELECT
-      COALESCE(SUM(CASE WHEN payment_method='cash' THEN total END),0) cash,
-      COALESCE(SUM(CASE WHEN payment_method='card' THEN total END),0) card,
+      COALESCE(SUM(CASE payment_method WHEN 'cash' THEN total WHEN 'split' THEN cash_part END),0) cash,
+      COALESCE(SUM(CASE payment_method WHEN 'card' THEN total WHEN 'split' THEN card_part END),0) card,
       COALESCE(SUM(CASE WHEN payment_method='credit' THEN total END),0) credit,
       COUNT(*) n
     FROM orders WHERE shift_id=? AND status='paid'`).get(shift.id);
@@ -187,10 +201,14 @@ function shiftSummary(shift) {
   const byType = db.prepare(`SELECT oi.type, COALESCE(SUM(oi.qty*oi.price),0) total FROM order_items oi
     JOIN orders o ON o.id=oi.order_id WHERE o.shift_id=? AND o.status='paid' GROUP BY oi.type`).all(shift.id);
   const voided = db.prepare("SELECT COUNT(*) c, COALESCE(SUM(total),0) s FROM orders WHERE shift_id=? AND status='void'").get(shift.id);
+  const disc = db.prepare("SELECT COALESCE(SUM(discount),0) d FROM orders WHERE shift_id=? AND status='paid'").get(shift.id).d;
+  const ret = db.prepare(`SELECT COALESCE(SUM(amount),0) total, COALESCE(SUM(CASE WHEN method='cash' THEN amount END),0) cash,
+      COALESCE(SUM(CASE WHEN method='card' THEN amount END),0) card, COUNT(*) n FROM returns WHERE shift_id=?`).get(shift.id);
   return {
-    ...shift, cash_sales_now: t.cash, card_sales_now: t.card, credit_sales_now: t.credit, orders: t.n,
+    ...shift, discount_total: disc, returns_total: ret.total, returns_cash: ret.cash, returns_card: ret.card, returns_count: ret.n,
+    cash_sales_now: t.cash, card_sales_now: t.card, credit_sales_now: t.credit, orders: t.n,
     cash_collected_now: coll.cash, card_collected_now: coll.card,
-    expected_cash_now: shift.opening_cash + t.cash + coll.cash,
+    expected_cash_now: shift.opening_cash + t.cash + coll.cash - ret.cash,
     sales_by_type: Object.fromEntries(byType.map((x) => [x.type, x.total])),
     voided_count: voided.c, voided_total: voided.s,
   };
@@ -286,6 +304,21 @@ const route = (method, pattern, roles, handler) => {
 const M = ['manager'], ANY = ['manager', 'cashier'], PUBLIC = null;
 
 const loginFails = new Map(); // user id -> { n, until }
+// A cashier may need a manager to approve a discount or a return: manager picks own name and types own PIN.
+function approvedBy(user, approver) {
+  if (user.role === 'manager') return user;
+  const a = approver || {};
+  const m = db.prepare("SELECT * FROM users WHERE id=? AND role='manager' AND active=1").get(Number(a.user_id));
+  if (!m) throw bad('برای این کار تأیید مدیر لازم است', 403);
+  const f = loginFails.get(m.id);
+  if (f?.until > Date.now()) throw bad('تلاش‌های ناموفق زیاد بود؛ یک دقیقه بعد دوباره امتحان کنید', 429);
+  if (m.pin_hash !== hashPin(String(a.pin ?? ''))) {
+    const n = (f?.n || 0) + 1; loginFails.set(m.id, n >= 5 ? { n: 0, until: Date.now() + 60000 } : { n, until: 0 });
+    throw bad('رمز مدیر اشتباه است', 403);
+  }
+  loginFails.delete(m.id);
+  return { id: m.id, name: m.name, role: m.role };
+}
 route('POST', '/api/login', PUBLIC, ({ body }) => {
   const pin = String(body.pin ?? '');
   let u;
@@ -417,9 +450,28 @@ route('GET', '/api/shifts/:id', ANY, ({ params }) => {
 route('POST', '/api/orders', ANY, ({ body, user }) => tx(() => {
   const shift = currentShift();
   if (!shift) throw bad('ابتدا شیفت را باز کنید', 409);
-  if (!['cash', 'card', 'credit'].includes(body.payment_method)) throw bad('روش پرداخت نامعتبر است');
-  const { lines, need, total } = buildOrder(body.items);
+  if (!['cash', 'card', 'credit', 'split'].includes(body.payment_method)) throw bad('روش پرداخت نامعتبر است');
+  const built = buildOrder(body.items);
+  const { lines, need } = built;
   assertStock(need);
+  // discount (percent or fixed amount); anyone but a manager needs a manager's PIN
+  let discount = 0, discountBy = null;
+  if (body.discount && Number(body.discount.value) > 0) {
+    const d = body.discount, v = Number(d.value);
+    if (d.type === 'percent') { if (v > 100) throw bad('درصد تخفیف نامعتبر است'); discount = Math.round((built.total * v) / 100); }
+    else if (d.type === 'amount') discount = Math.round(v);
+    else throw bad('نوع تخفیف نامعتبر است');
+    if (!(discount > 0) || discount > built.total) throw bad('مبلغ تخفیف نامعتبر است');
+    const ap = approvedBy(user, body.approver);
+    discountBy = ap.name;
+    audit(user, 'order.discount', `${discount} از ${built.total}${ap.id !== user.id ? ` (تأیید ${ap.name})` : ''}`);
+  }
+  const total = built.total - discount;
+  let cashPart = null, cardPart = null;
+  if (body.payment_method === 'split') {
+    cashPart = Math.round(Number(body.cash_amount)); cardPart = total - cashPart;
+    if (!(cashPart > 0) || !(cardPart > 0)) throw bad('در پرداخت ترکیبی هر دو مبلغ نقد و کارت باید بیشتر از صفر باشد');
+  }
   let customer = null;
   if (body.payment_method === 'credit') {
     customer = db.prepare('SELECT * FROM customers WHERE id=? AND active=1').get(Number(body.customer_id));
@@ -430,8 +482,8 @@ route('POST', '/api/orders', ANY, ({ body, user }) => tx(() => {
       throw bad(`سقف اعتبار پر می‌شود (مانده: ${bal}، سقف: ${customer.credit_limit})`, 409);
   }
   const t = now();
-  const oid = Number(db.prepare('INSERT INTO orders(shift_id,channel,total,payment_method,user_id,customer_id,created_at,paid_at,payment_ref) VALUES(?,?,?,?,?,?,?,?,?)')
-    .run(shift.id, 'pos', total, body.payment_method, user.id, customer?.id ?? null, t, t, body.payment_method === 'card' && body.payment_ref ? String(body.payment_ref).slice(0, 40) : null).lastInsertRowid);
+  const oid = Number(db.prepare('INSERT INTO orders(shift_id,channel,total,payment_method,user_id,customer_id,created_at,paid_at,payment_ref,discount,discount_by,cash_part,card_part) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(shift.id, 'pos', total, body.payment_method, user.id, customer?.id ?? null, t, t, ['card', 'split'].includes(body.payment_method) && body.payment_ref ? String(body.payment_ref).slice(0, 40) : null, discount, discountBy, cashPart, cardPart).lastInsertRowid);
   saveLines(oid, lines);
   for (const [id, q] of need) addMovement(id, -q, 'sale', String(oid), user.id);
   if (customer) {
@@ -440,7 +492,7 @@ route('POST', '/api/orders', ANY, ({ body, user }) => tx(() => {
     audit(user, 'credit.sale', `${customer.name}: ${total}`);
   }
   const low = db.prepare('SELECT * FROM stock_items WHERE id IN (' + [...need.keys()].join(',') + ')').all().filter((i) => i.quantity < i.min_qty).map((i) => i.name);
-  return { id: oid, total, low_stock: low, customer_balance: customer ? balanceOf(customer.id) : undefined };
+  return { id: oid, total, discount, low_stock: low, customer_balance: customer ? balanceOf(customer.id) : undefined };
 }));
 route('GET', '/api/orders/:id', ANY, ({ params }) => {
   const o = db.prepare('SELECT * FROM orders WHERE id=?').get(Number(params.id));
@@ -451,6 +503,7 @@ route('POST', '/api/orders/:id/void', M, ({ params, user }) => tx(() => {
   const o = db.prepare('SELECT * FROM orders WHERE id=?').get(Number(params.id));
   if (!o) throw bad('سفارش پیدا نشد', 404);
   if (o.status !== 'paid') throw bad('این سفارش قابل ابطال نیست (قبلاً ابطال شده یا هنوز پرداخت نشده)', 409);
+  if (db.prepare('SELECT 1 FROM returns WHERE order_id=?').get(o.id)) throw bad('این سفارش مرجوعی دارد؛ ابطال ممکن نیست', 409);
   const sh = o.shift_id ? db.prepare('SELECT * FROM shifts WHERE id=?').get(o.shift_id) : null;
   if (sh && sh.status !== 'open') throw bad('شیفت بسته شده؛ ابطال ممکن نیست', 409);
   restoreStock(o.id, 'void', user.id);
@@ -462,12 +515,18 @@ route('POST', '/api/orders/:id/void', M, ({ params, user }) => tx(() => {
   return { ok: true };
 }));
 
-route('GET', '/api/reports/daily', M, () => db.prepare(`
-  SELECT date(o.created_at,'+3 hours','+30 minutes') day, COUNT(DISTINCT o.id) orders, SUM(oi.qty*oi.price) total,
-    SUM(CASE WHEN oi.type='drink' THEN oi.qty*oi.price ELSE 0 END) drinks,
-    SUM(CASE WHEN oi.type='retail' THEN oi.qty*oi.price ELSE 0 END) retail
-  FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.status='paid'
-  GROUP BY day ORDER BY day DESC LIMIT 14`).all());
+route('GET', '/api/reports/daily', M, () => {
+  const days = db.prepare(`SELECT date(o.created_at,'+3 hours','+30 minutes') day, COUNT(*) orders, SUM(o.total) net, SUM(o.discount) discounts
+    FROM orders o WHERE o.status='paid' GROUP BY day ORDER BY day DESC LIMIT 14`).all();
+  const kinds = db.prepare(`SELECT date(o.created_at,'+3 hours','+30 minutes') day,
+      SUM(CASE WHEN oi.type='drink' THEN oi.qty*oi.price ELSE 0 END) drinks, SUM(CASE WHEN oi.type='retail' THEN oi.qty*oi.price ELSE 0 END) retail
+    FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.status='paid' GROUP BY day`).all();
+  const rets = db.prepare("SELECT date(created_at,'+3 hours','+30 minutes') day, SUM(amount) r FROM returns GROUP BY day").all();
+  return days.map((d) => {
+    const k = kinds.find((x) => x.day === d.day) || {}, r = rets.find((x) => x.day === d.day)?.r || 0;
+    return { day: d.day, orders: d.orders, drinks: k.drinks || 0, retail: k.retail || 0, discounts: d.discounts, returns: r, total: d.net - r };
+  });
+});
 route('GET', '/api/reports/top', M, () => db.prepare(`
   SELECT oi.name, SUM(oi.qty) qty, SUM(oi.qty*oi.price) total FROM order_items oi JOIN orders o ON o.id=oi.order_id
   WHERE o.status='paid' GROUP BY oi.product_id ORDER BY total DESC LIMIT 10`).all());
@@ -486,12 +545,13 @@ route('GET', '/api/audit', M, () => db.prepare('SELECT * FROM audit_logs ORDER B
 // ---------- phase 2 modules ----------
 const hooks = { after: [] };
 const ctx = { db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, components, addMovement, currentShift,
-  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView, GRINDS, hooks, BULK_MIN, BULK_MAX, hashPin };
+  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView, GRINDS, hooks, BULK_MIN, BULK_MAX, hashPin, approvedBy, shiftSummary };
 registerWarehouse(ctx);
 registerEquipment(ctx);
 registerCredit(ctx);
 registerShop(ctx);
 registerStaff(ctx);
+registerSales(ctx);
 
 // ---------- http ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
