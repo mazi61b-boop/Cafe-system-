@@ -10,7 +10,7 @@ const METHOD = { cash: 'نقد', card: 'کارت', cheque: 'چک' };
 const SETTLE = { cash: 'نقدی', weekly: 'هفتگی', monthly: 'ماهانه' };
 const CHQ = { received: 'دریافت‌شده', deposited: 'به بانک داده شده', cleared: 'وصول‌شده', bounced: 'برگشتی' };
 const CHQ_NEXT = { received: [['deposited', 'واگذاری به بانک'], ['cleared', 'وصول شد'], ['bounced', 'برگشت خورد']], deposited: [['cleared', 'وصول شد'], ['bounced', 'برگشت خورد']], cleared: [], bounced: [] };
-const FUL = { new: '💳 جدید', preparing: '☕ ساخت نوشیدنی', weighing: '⚖️ توزین', grinding: '⚙️ آسیاب', packing: '📦 بسته‌بندی', shipped: '🚚 ارسال شد', ready: '🏪 آماده‌ی تحویل', done: '✅ تحویل شد' };
+const FUL = { new: '💳 جدید', confirmed: '✔️ تأیید سفارش', preparing: '☕ ساخت نوشیدنی', weighing: '⚖️ توزین', grinding: '⚙️ آسیاب', packing: '📦 بسته‌بندی', shipped: '🚚 ارسال شد', ready: '🏪 آماده‌ی تحویل', done: '✅ تحویل شد' };
 const balText = (b) => (b > 0 ? `<span class="neg">${money(b)} بدهکار</span>` : b < 0 ? `<span class="pos-n">${money(-b)} بستانکار</span>` : 'تسویه');
 const wide = () => $('#modal > div')?.classList.add('wide');
 const bg = () => { refreshMain().catch(() => {}); };

@@ -10,6 +10,7 @@ const dtf = new Intl.DateTimeFormat('fa-IR-u-ca-persian', { year: 'numeric', mon
 const store = {
   get token() { return localStorage.getItem('shop_token'); }, set token(v) { v ? localStorage.setItem('shop_token', v) : localStorage.removeItem('shop_token'); },
   get cart() { try { return JSON.parse(localStorage.getItem('shop_cart') || '{}'); } catch { return {}; } }, set cart(v) { localStorage.setItem('shop_cart', JSON.stringify(v)); },
+  get gear() { try { return JSON.parse(localStorage.getItem('shop_gear') || '{}'); } catch { return {}; } }, set gear(v) { localStorage.setItem('shop_gear', JSON.stringify(v)); },
   get grind() { try { return JSON.parse(localStorage.getItem('shop_grind') || '{}'); } catch { return {}; } }, set grind(v) { localStorage.setItem('shop_grind', JSON.stringify(v)); },
   get del() { try { return JSON.parse(localStorage.getItem('shop_delivery') || '{}'); } catch { return {}; } }, set del(v) { localStorage.setItem('shop_delivery', JSON.stringify(v)); },
 };
@@ -32,10 +33,13 @@ function closeSheet() { sheetClick = null; $('#sheet').classList.add('hidden'); 
 
 // ---------- cart ----------
 const cartLines = () => Object.entries(store.cart).map(([id, q]) => ({ p: MENU.find((m) => m.id === Number(id)), q })).filter((l) => l.p);
-const subtotal = () => cartLines().reduce((s, l) => s + l.p.price * l.q, 0);
+const gearLines = () => Object.entries(store.gear).map(([id, q]) => ({ g: (typeof GEAR !== 'undefined' ? GEAR : []).find((x) => x.id === Number(id)), q })).filter((l) => l.g);
+const gearSub = () => gearLines().reduce((s, l) => s + l.g.price * l.q, 0);
+const gearShipFee = (type) => (type === 'ship' ? gearLines().reduce((s, l) => s + (l.g.ship_fee || 0) * l.q, 0) : 0);
+const subtotal = () => cartLines().reduce((s, l) => s + l.p.price * l.q, 0) + gearSub();
 const icon = (m) => (m.type === 'drink' ? (/لاته|کاپوچینو|شیر/.test(m.name) ? '🥛' : '☕') : /کاکائو|پودر/.test(m.name) ? '🍫' : '🫘');
 const hasDrink = () => cartLines().some((l) => l.p.type === 'drink');
-function shippingFee(type, sub) { if (type !== 'ship') return 0; return CFG.free_shipping_over > 0 && sub >= CFG.free_shipping_over ? 0 : CFG.shipping_fee; }
+function shippingFee(type, sub) { if (type !== 'ship') return 0; return (CFG.free_shipping_over > 0 && sub >= CFG.free_shipping_over ? 0 : CFG.shipping_fee) + gearShipFee(type); }
 function setQty(id, q) {
   const p = MENU.find((m) => m.id === id); const c = store.cart;
   q = Math.max(0, Math.min(q, p?.max ?? 0));
@@ -43,7 +47,7 @@ function setQty(id, q) {
   store.cart = c; updateBar();
 }
 function updateBar() {
-  const n = Object.values(store.cart).reduce((a, b) => a + b, 0);
+  const n = Object.values(store.cart).reduce((a, b) => a + b, 0) + Object.values(store.gear).reduce((a, b) => a + b, 0);
   const cnt = $('#cartCount'); cnt.textContent = nf.format(n); cnt.classList.toggle('hidden', !n);
   const bar = $('#cartbar'); const onMenu = (location.hash || '#/') === '#/';
   if (n && onMenu) { bar.innerHTML = `<a class="btn" href="#/cart"><span>مشاهده سبد خرید (${nf.format(n)})</span><b>${money(subtotal())}</b></a>`; bar.classList.remove('hidden'); } else bar.classList.add('hidden');
@@ -67,11 +71,13 @@ async function viewMenu() {
 }
 async function viewCart() {
   if (!MENU.length) await loadBase();
-  const lines = cartLines(); const d = store.del;
-  if (!lines.length) { $('#view').innerHTML = '<div class="card"><p>سبد خرید خالی است.</p><a class="btn" href="#/">بازگشت به منو</a></div>'; updateBar(); return; }
+  if (Object.keys(store.gear).length && typeof loadGear === 'function') await loadGear();
+  const lines = cartLines(); const gl = gearLines(); const d = store.del;
+  if (!lines.length && !gl.length) { $('#view').innerHTML = '<div class="card"><p>سبد خرید خالی است.</p><a class="btn" href="#/">بازگشت به منو</a></div>'; updateBar(); return; }
   const type = d.type === 'ship' && !hasDrink() ? 'ship' : 'pickup';
   const sub = subtotal(), fee = shippingFee(type, sub);
-  $('#view').innerHTML = `<h2>سبد خرید</h2><div class="card">${lines.map((l) => `<div class="item" style="border:0;padding:6px 0;margin:0"><div class="info"><div class="n">${esc(l.p.name)}</div><div class="p">${money(l.p.price * l.q)}</div>${l.p.grindable ? `<label class="grind">⚙️ نوع آسیاب<select data-grind="${l.p.id}">${Object.entries(CFG.grinds || { whole: 'دان کامل' }).map(([k, v]) => `<option value="${k}" ${(store.grind[l.p.id] || 'whole') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>` : ''}</div>
+  $('#view').innerHTML = `<h2>سبد خرید</h2><div class="card">${gl.map((l) => `<div class="item" style="border:0;padding:6px 0;margin:0"><div class="ico">🛍️</div><div class="info"><div class="n">${esc(l.g.name)}</div><div class="p">${money(l.g.price * l.q)}</div></div>
+      <div class="qty"><button class="minus" data-act="gdec" data-id="${l.g.id}">−</button><b>${nf.format(l.q)}</b><button data-act="ginc" data-id="${l.g.id}">+</button></div></div>`).join('')}${lines.map((l) => `<div class="item" style="border:0;padding:6px 0;margin:0"><div class="info"><div class="n">${esc(l.p.name)}</div><div class="p">${money(l.p.price * l.q)}</div>${l.p.grindable ? `<label class="grind">⚙️ نوع آسیاب<select data-grind="${l.p.id}">${Object.entries(CFG.grinds || { whole: 'دان کامل' }).map(([k, v]) => `<option value="${k}" ${(store.grind[l.p.id] || 'whole') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>` : ''}</div>
       <div class="qty"><button class="minus" data-act="dec" data-id="${l.p.id}">−</button><b>${nf.format(l.q)}</b><button data-act="inc" data-id="${l.p.id}">+</button></div></div>`).join('')}</div>
     <div class="card"><b>نحوه‌ی دریافت</b><div class="seg" style="margin-top:10px"><label><input type="radio" name="dt" value="pickup" ${type === 'pickup' ? 'checked' : ''} data-act="dtype"><span>تحویل در کافه</span></label>
       <label class="${hasDrink() ? 'dis' : ''}"><input type="radio" name="dt" value="ship" ${type === 'ship' ? 'checked' : ''} ${hasDrink() ? 'disabled' : ''} data-act="dtype"><span>ارسال</span></label></div>
@@ -120,7 +126,7 @@ async function checkout() {
   if (!store.token) return openLogin(checkout);
   const type = d.type === 'ship' && !hasDrink() ? 'ship' : 'pickup';
   try {
-    const r = await api('/api/shop/orders', 'POST', { items: cartLines().map((l) => ({ product_id: l.p.id, qty: l.q, grind: l.p.grindable ? (store.grind[l.p.id] || 'whole') : undefined })), delivery_type: type, address: d.address, note: d.note });
+    const r = await api('/api/shop/orders', 'POST', { gear_items: gearLines().map((l) => ({ equipment_id: l.g.id, qty: l.q })), items: cartLines().map((l) => ({ product_id: l.p.id, qty: l.q, grind: l.p.grindable ? (store.grind[l.p.id] || 'whole') : undefined })), delivery_type: type, address: d.address, note: d.note });
     sessionStorage.setItem('pending_order', String(r.order_id));
     location.href = r.pay_url;
   } catch (e) {
@@ -132,6 +138,7 @@ async function checkout() {
 
 // ---------- order tracking & account ----------
 const STAGES = {
+  confirmed: ['✔️', 'تأیید سفارش', 'پرداخت شما تأیید و موجودی و آدرس بررسی شد'],
   new: ['💳', 'پرداخت شد', 'سفارش شما ثبت شد و در صف آماده‌سازی است'], preparing: ['☕', 'ساخت نوشیدنی', 'باریستا در حال ساختن نوشیدنی شماست'],
   weighing: ['⚖️', 'توزین', 'دان یا پودر شما در حال وزن‌کشی است'], grinding: ['⚙️', 'آسیاب', 'دان شما با نوع آسیاب انتخابی‌تان آسیاب می‌شود'],
   packing: ['📦', 'بسته‌بندی', 'در حال بسته‌بندی با شیر هوا و برچسب تاریخ برشته‌کاری'], shipped: ['🚚', 'ارسال شد', 'سفارش شما برای ارسال تحویل داده شد'],
@@ -150,7 +157,7 @@ async function viewOrder(id, failed) {
   if (!store.token) { $('#view').innerHTML = '<div class="card"><p>برای دیدن سفارش وارد شوید.</p><button class="btn" data-act="login">ورود</button></div>'; return; }
   let o;
   try { o = await api('/api/shop/orders/' + id); } catch (e) { $('#view').innerHTML = `<div class="card err">${esc(e.message)}</div>`; return; }
-  if (o.status === 'paid' && sessionStorage.getItem('pending_order') === String(o.id)) { store.cart = {}; sessionStorage.removeItem('pending_order'); updateBar(); }
+  if (o.status === 'paid' && sessionStorage.getItem('pending_order') === String(o.id)) { store.cart = {}; store.gear = {}; sessionStorage.removeItem('pending_order'); updateBar(); }
   const badge = o.status === 'paid' ? `<span class="badge good">${FUL_LABEL[o.fulfilment] || 'ثبت شد'}</span>` : o.status === 'pending_payment' ? '<span class="badge">در انتظار پرداخت</span>'
     : o.status === 'void' ? '<span class="badge bad">ابطال شد</span>' : '<span class="badge bad">پرداخت انجام نشد</span>';
   $('#view').innerHTML = `<h2>سفارش ${nf.format(o.id)}</h2>${failed || o.status === 'expired' ? '<div class="card err">پرداخت انجام نشد یا زمان آن تمام شد. اگر مبلغی کم شده، طی ۷۲ ساعت به حساب شما برمی‌گردد. می‌توانید دوباره سفارش بدهید.</div>' : ''}

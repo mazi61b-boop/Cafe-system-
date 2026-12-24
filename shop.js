@@ -18,8 +18,11 @@ export default function registerShop({ db, route, tx, bad, audit, now, M, ANY, P
 function flowFor(o) {
   const items = db.prepare('SELECT type, grind FROM order_items WHERE order_id=?').all(o.id);
   const f = ['new'];
+  const gear = items.some((i) => i.type === 'gear'), retail = items.some((i) => i.type === 'retail');
+  if (gear) f.push('confirmed');
   if (items.some((i) => i.type === 'drink')) f.push('preparing');
-  if (items.some((i) => i.type === 'retail')) { f.push('weighing'); if (items.some((i) => i.grind && i.grind !== 'whole')) f.push('grinding'); f.push('packing'); }
+  if (retail) { f.push('weighing'); if (items.some((i) => i.grind && i.grind !== 'whole')) f.push('grinding'); f.push('packing'); }
+  else if (gear) f.push('packing');
   f.push(o.delivery_type === 'ship' ? 'shipped' : 'ready', 'done');
   return f;
 }
@@ -141,18 +144,34 @@ const stampStage = (id, stage) => {
     const address = String(body.address ?? '').trim().slice(0, 300);
 
     const order = tx(() => {
-      const { lines, need, total } = buildOrder(body.items);
+      const gearIn = Array.isArray(body.gear_items) ? body.gear_items : [];
+      const hasMenu = Array.isArray(body.items) && body.items.length;
+      if (!hasMenu && !gearIn.length) throw bad('سفارش خالی است');
+      const b0 = hasMenu ? buildOrder(body.items) : { lines: [], need: new Map(), total: 0 };
+      const { lines, need } = b0; const gearLines = []; let gearTotal = 0, gearShip = 0;
+      for (const gi of gearIn) {
+        const e = db.prepare('SELECT * FROM equipment WHERE id=? AND active=1').get(Number(gi.equipment_id)); const q = Math.floor(Number(gi.qty));
+        if (!e || !(q > 0) || q > 20) throw bad('کالای انتخاب‌شده نامعتبر است');
+        if (e.price <= 0) throw bad(`«${e.name}» فقط با استعلام قیمت قابل خرید است`);
+        if (e.stock < q) throw bad(`موجودی «${e.name}» کافی نیست (موجود: ${e.stock})`, 409);
+        gearLines.push({ e, q }); gearTotal += e.price * q; gearShip += e.ship_fee * q;
+      }
+      const total = b0.total + gearTotal;
       if (type === 'ship') {
         if (lines.some((l) => l.p.type === 'drink')) throw bad('نوشیدنی ارسال نمی‌شود؛ فقط دان و پودر قابل ارسال است');
         if (address.length < 10) throw bad('آدرس کامل را وارد کنید');
       }
       assertStock(need);
       const free = intSetting('free_shipping_over', 0);
-      const fee = type === 'ship' && !(free > 0 && total >= free) ? intSetting('shipping_fee', 0) : 0;
+      const fee = type === 'ship' ? (!(free > 0 && total >= free) ? intSetting('shipping_fee', 0) : 0) + gearShip : 0;
       const id = Number(db.prepare(`INSERT INTO orders(shift_id,channel,total,payment_method,status,customer_id,fulfilment,delivery_type,address,delivery_fee,note,created_at)
         VALUES(NULL,'online',?,'online','pending_payment',?,'new',?,?,?,?,?)`)
         .run(total + fee, customer.id, type, type === 'ship' ? address : null, fee, String(body.note ?? '').slice(0, 200) || null, now()).lastInsertRowid);
       saveLines(id, lines);
+      for (const { e, q } of gearLines) {
+        db.prepare('INSERT INTO order_items(order_id,product_id,name,type,qty,price,equipment_id) VALUES(?,?,?,?,?,?,?)').run(id, -e.id, e.name, 'gear', q, e.price, e.id);
+        db.prepare('UPDATE equipment SET stock=stock-? WHERE id=?').run(q, e.id);
+      }
       for (const [itemId, q] of need) addMovement(itemId, -q, 'online', String(id), null); // reserve stock now
       if (type === 'ship') db.prepare('UPDATE customers SET address=? WHERE id=?').run(address, customer.id);
       return { id, total: total + fee };
@@ -232,18 +251,20 @@ const stampStage = (id, stage) => {
       const cur = db.prepare('SELECT * FROM orders WHERE id=?').get(id);
       if (cur.status === 'paid') return true;
       if (cur.status === 'expired') { // paid after the reservation lapsed: take the stock again if it is still there
-        const need = new Map();
+        const need = new Map(); const gneed = [];
         for (const it of db.prepare('SELECT * FROM order_items WHERE order_id=?').all(id)) {
+          if (it.equipment_id) { gneed.push(it); continue; }
           const p = db.prepare('SELECT * FROM products WHERE id=?').get(it.product_id);
           const comps = p.type === 'retail' ? [{ stock_item_id: p.pack_item_id, qty: p.pack_qty }] : db.prepare('SELECT stock_item_id, qty FROM recipes WHERE product_id=?').all(p.id);
           for (const c of comps) need.set(c.stock_item_id, (need.get(c.stock_item_id) || 0) + c.qty * it.qty);
         }
-        try { assertStock(need); } catch {
+        try { assertStock(need); for (const g of gneed) if (db.prepare('SELECT stock FROM equipment WHERE id=?').get(g.equipment_id).stock < g.qty) throw bad('x'); } catch {
           db.prepare("UPDATE orders SET ref_id=?, note=COALESCE(note,'')||' | پرداخت پس از انقضا و موجودی کافی نبود؛ بازپرداخت لازم است' WHERE id=?").run(v.ref, id);
           audit(null, 'online.refund_needed', `#${id} کد پیگیری ${v.ref}`);
           return false;
         }
         for (const [itemId, q] of need) addMovement(itemId, -q, 'online', String(id), null);
+        for (const g of gneed) db.prepare('UPDATE equipment SET stock=stock-? WHERE id=?').run(g.qty, g.equipment_id);
       }
       db.prepare("UPDATE orders SET status='paid', paid_at=?, ref_id=? WHERE id=?").run(now(), v.ref, id);
       stampStage(id, 'new');

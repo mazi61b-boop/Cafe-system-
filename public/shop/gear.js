@@ -5,6 +5,7 @@ const gimg = (id) => `/api/shop/equipment-image/${id}`;
 const gprice = (g) => (g.price > 0 ? money(g.price) : 'تماس بگیرید');
 const GST = { new: 'ثبت شد', contacted: 'تماس گرفته شد', sold: 'خرید نهایی شد', cancelled: 'لغو شد' };
 
+async function loadGear() { if (!GEAR.length) GEAR = (await api('/api/shop/equipment')).items; }
 async function viewGear(path) {
   const id = path.split('/')[2];
   if (!GEAR.length || !id) { const r = await api('/api/shop/equipment'); GEAR = r.items; }
@@ -30,8 +31,11 @@ async function viewGearItem(id) {
       <p>${g.in_stock ? '<span class="gst sold">موجود</span>' : '<span class="gst cancelled">فعلاً ناموجود</span>'} ${g.warranty ? `<span class="gst contacted">🛡️ گارانتی: ${esc(g.warranty)}</span>` : ''}</p>
       ${g.description ? `<p style="white-space:pre-line">${esc(g.description)}</p>` : ''}
       ${g.specs.length ? `<table class="gspec">${g.specs.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table>` : ''}
-      <button class="btn" style="width:100%" data-act="greq" data-id="${g.id}">${g.price > 0 ? 'ثبت درخواست خرید' : 'استعلام قیمت'}</button>
-      <p class="mute" style="margin-bottom:0">بعد از ثبت درخواست، همکاران ما برای هماهنگی پرداخت، ارسال و نصب تماس می‌گیرند.</p></div>`;
+      ${g.buyable ? `<button class="btn" style="width:100%" data-act="gadd" data-id="${g.id}">افزودن به سبد خرید</button>
+        <button class="btn ghost" style="width:100%;margin-top:8px" data-act="greq" data-id="${g.id}">فقط مشاوره / استعلام</button>
+        <p class="mute" style="margin-bottom:0">پرداخت آنلاین؛ بعد از پرداخت و تأیید، سفارش بسته‌بندی و ارسال می‌شود.${g.ship_fee ? ' هزینه‌ی ارسال هر دستگاه: ' + money(g.ship_fee) : ''}</p>`
+      : `<button class="btn" style="width:100%" data-act="greq" data-id="${g.id}">${g.price > 0 ? 'ثبت درخواست' : 'استعلام قیمت'}</button>
+        <p class="mute" style="margin-bottom:0">${g.in_stock ? '' : 'فعلاً ناموجود است. '}همکاران ما برای هماهنگی تماس می‌گیرند.</p>`}</div>`;
 }
 
 async function gearRequest(id) {
@@ -45,6 +49,9 @@ async function gearRequest(id) {
     <button class="btn" style="width:100%;margin-top:10px" data-act="gsend" data-id="${g.id}">ارسال درخواست</button>`);
 }
 Object.assign(ACT, {
+  gadd: ({ id }) => { const c = store.gear; c[id] = Math.min((c[id] || 0) + 1, 20); store.gear = c; updateBar(); toast('به سبد اضافه شد 🛒'); },
+  ginc: ({ id }) => { const c = store.gear; c[id] = Math.min((c[id] || 0) + 1, 20); store.gear = c; viewCart(); },
+  gdec: ({ id }) => { const c = store.gear; c[id] = (c[id] || 0) - 1; if (c[id] <= 0) delete c[id]; store.gear = c; viewCart(); },
   gcat: ({ id }) => { gearCat = id; viewGear('/gear'); },
   greq: ({ id }) => gearRequest(id),
   gsend: async ({ id }) => {

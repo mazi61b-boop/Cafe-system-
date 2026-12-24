@@ -91,6 +91,7 @@ CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, channel);
   const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
   for (const c of ['credit_sales', 'cash_collected', 'card_collected'])
     if (!cols('shifts').includes(c)) db.exec(`ALTER TABLE shifts ADD COLUMN ${c} INTEGER`);
+  if (!cols('order_items').includes('equipment_id')) db.exec('ALTER TABLE order_items ADD COLUMN equipment_id INTEGER');
   if (!cols('order_items').includes('grind')) db.exec('ALTER TABLE order_items ADD COLUMN grind TEXT');
   if (!cols('orders').includes('payment_ref')) db.exec('ALTER TABLE orders ADD COLUMN payment_ref TEXT');
   if (!cols('orders').includes('stage_log')) db.exec('ALTER TABLE orders ADD COLUMN stage_log TEXT');
@@ -233,6 +234,7 @@ function saveLines(orderId, lines) {
 }
 function restoreStock(orderId, reason, userId) {
   for (const it of db.prepare('SELECT * FROM order_items WHERE order_id=?').all(orderId)) {
+    if (it.equipment_id) { db.prepare('UPDATE equipment SET stock=stock+? WHERE id=?').run(it.qty, it.equipment_id); continue; }
     const p = db.prepare('SELECT * FROM products WHERE id=?').get(it.product_id);
     for (const c of components(p)) addMovement(c.stock_item_id, c.qty * it.qty, reason, String(orderId), userId);
   }

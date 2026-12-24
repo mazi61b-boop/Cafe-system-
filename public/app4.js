@@ -24,11 +24,12 @@ const gForm = (g = {}) => `<label>نام<input name="name" value="${esc(g.name |
   <label>برند<input name="brand" value="${esc(g.brand || '')}"></label>
   <label>قیمت (تومان؛ ۰ = «تماس بگیرید»)<input name="price" value="${g.price ?? 0}" inputmode="numeric"></label>
   <label>موجودی (تعداد)<input name="stock" value="${g.stock ?? 0}" inputmode="numeric"></label>
+  <label>هزینه‌ی ارسال هر دستگاه (تومان؛ ۰ = شامل نشود)<input name="ship_fee" value="${g.ship_fee ?? 0}" inputmode="numeric"></label>
   <label>گارانتی<input name="warranty" value="${esc(g.warranty || '')}" placeholder="مثلاً ۱۲ ماه"></label>
   <label>توضیحات<textarea name="description" rows="3">${esc(g.description || '')}</textarea></label>
   <label>مشخصات فنی (هر خط «عنوان: مقدار»)<textarea name="specs" rows="4" placeholder="ظرفیت بویلر: ۱۱ لیتر">${esc(g.specs || '')}</textarea></label>
   <label><input type="checkbox" name="featured" ${g.featured ? 'checked' : ''}> نمایش در اول ویترین</label>`;
-const gBody = (d) => ({ ...d, price: num(d.price || 0), stock: num(d.stock || 0), featured: !!d.featured });
+const gBody = (d) => ({ ...d, price: num(d.price || 0), stock: num(d.stock || 0), ship_fee: num(d.ship_fee || 0), featured: !!d.featured });
 
 // عکس را در مرورگر کوچک می‌کنیم تا سبک و سریع بارگذاری شود
 const shrink = (file) => new Promise((ok, no) => {

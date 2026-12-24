@@ -15,32 +15,33 @@ export default function registerEquipment({ db, route, tx, bad, audit, now, M, P
   CREATE INDEX IF NOT EXISTS idx_eqimg ON equipment_images(equipment_id, sort);
   CREATE INDEX IF NOT EXISTS idx_eqreq ON equipment_requests(status, created_at);`);
 
+  if (!db.prepare('PRAGMA table_info(equipment)').all().some((c) => c.name === 'ship_fee')) db.exec('ALTER TABLE equipment ADD COLUMN ship_fee INTEGER NOT NULL DEFAULT 0');
   const str = (v, max, what, req = false) => { const s = String(v ?? '').trim(); if (req && !s) throw bad(`${what} را بنویسید`); if (s.length > max) throw bad(`${what} خیلی طولانی است`); return s || null; };
   const int = (v, what, max = 1e10) => { const n = Number(v); if (!Number.isInteger(n) || n < 0 || n > max) throw bad(`${what} نامعتبر است`); return n; };
   const imgs = (id) => db.prepare('SELECT id FROM equipment_images WHERE equipment_id=? ORDER BY sort,id').all(id).map((x) => x.id);
   const parseSpecs = (t) => (t ? t.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const i = l.indexOf(':'); return i > 0 ? [l.slice(0, i).trim(), l.slice(i + 1).trim()] : ['', l]; }) : []);
   const staffView = (e) => ({ ...e, images: imgs(e.id) });
   const pubView = (e) => ({ id: e.id, name: e.name, category: e.category, brand: e.brand, price: e.price, description: e.description, specs: parseSpecs(e.specs),
-    warranty: e.warranty, in_stock: e.stock > 0, featured: !!e.featured, images: imgs(e.id) });
+    warranty: e.warranty, ship_fee: e.ship_fee, in_stock: e.stock > 0, buyable: e.price > 0 && e.stock > 0, featured: !!e.featured, images: imgs(e.id) });
   const fields = (b) => ({
     name: str(b.name, 120, 'نام', true), category: str(b.category, 40, 'دسته') || 'سایر', brand: str(b.brand, 60, 'برند'), price: int(b.price ?? 0, 'قیمت'),
     description: str(b.description, 3000, 'توضیحات'), specs: str(b.specs, 3000, 'مشخصات'), warranty: str(b.warranty, 120, 'گارانتی'),
-    stock: int(b.stock ?? 0, 'موجودی', 1e6), featured: b.featured ? 1 : 0,
+    ship_fee: int(b.ship_fee ?? 0, 'هزینه‌ی ارسال', 1e8), stock: int(b.stock ?? 0, 'موجودی', 1e6), featured: b.featured ? 1 : 0,
   });
 
   // ---------- مدیر ----------
   route('GET', '/api/equipment', M, () => db.prepare('SELECT * FROM equipment WHERE active=1 ORDER BY id DESC').all().map(staffView));
   route('POST', '/api/equipment', M, ({ body, user }) => {
     const f = fields(body);
-    const id = Number(db.prepare('INSERT INTO equipment(name,category,brand,price,description,specs,warranty,stock,featured,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
-      .run(f.name, f.category, f.brand, f.price, f.description, f.specs, f.warranty, f.stock, f.featured, now()).lastInsertRowid);
+    const id = Number(db.prepare('INSERT INTO equipment(name,category,brand,price,description,specs,warranty,stock,featured,ship_fee,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+      .run(f.name, f.category, f.brand, f.price, f.description, f.specs, f.warranty, f.stock, f.featured, f.ship_fee, now()).lastInsertRowid);
     audit(user, 'equipment.create', f.name); return staffView(db.prepare('SELECT * FROM equipment WHERE id=?').get(id));
   });
   route('PUT', '/api/equipment/:id', M, ({ params, body, user }) => {
     const e = db.prepare('SELECT * FROM equipment WHERE id=?').get(Number(params.id)); if (!e) throw bad('پیدا نشد', 404);
     const f = fields({ ...e, ...body });
-    db.prepare('UPDATE equipment SET name=?,category=?,brand=?,price=?,description=?,specs=?,warranty=?,stock=?,featured=? WHERE id=?')
-      .run(f.name, f.category, f.brand, f.price, f.description, f.specs, f.warranty, f.stock, f.featured, e.id);
+    db.prepare('UPDATE equipment SET name=?,category=?,brand=?,price=?,description=?,specs=?,warranty=?,stock=?,featured=?,ship_fee=? WHERE id=?')
+      .run(f.name, f.category, f.brand, f.price, f.description, f.specs, f.warranty, f.stock, f.featured, f.ship_fee, e.id);
     audit(user, 'equipment.edit', f.name); return staffView(db.prepare('SELECT * FROM equipment WHERE id=?').get(e.id));
   });
   route('DELETE', '/api/equipment/:id', M, ({ params, user }) => {
