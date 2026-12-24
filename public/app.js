@@ -15,11 +15,12 @@ const num = (v) => Number(toEn(v));
 const signed = (n) => `<span class="${n < 0 ? 'neg' : n > 0 ? 'pos-n' : ''}">${n > 0 ? '+' : ''}${nf.format(n)}</span>`;
 
 // loose coffee sold by weight: cart qty = grams
-const lt = (p, q) => (p.type === 'bulk' ? Weight.priceFor(p.price, q) : p.price * q);
+const pe = (p) => S.prices?.[p.id] ?? p.price; // price for the customer chosen at the register
+const lt = (p, q) => (p.type === 'bulk' ? Weight.priceFor(pe(p), q) : pe(p) * q);
 const qtl = (p, q) => (p.type === 'bulk' ? Weight.describe(q) : '× ' + nf.format(q));
 // discount on the current register order: {type:'percent'|'amount', value, approver?}
 const discOf = (gross) => (!S.disc ? 0 : Math.min(gross, S.disc.type === 'percent' ? Math.round((gross * S.disc.value) / 100) : Math.round(S.disc.value)));
-const S = { token: sessionStorage.getItem('token'), user: JSON.parse(sessionStorage.getItem('user') || 'null'), tab: 'pos', cat: null, cart: new Map(), products: [], stock: [], shift: null, disc: null };
+const S = { token: sessionStorage.getItem('token'), user: JSON.parse(sessionStorage.getItem('user') || 'null'), tab: 'pos', cat: null, cart: new Map(), products: [], stock: [], shift: null, disc: null, cust: null, prices: null };
 
 async function api(path, method = 'GET', body) {
   const res = await fetch(path, { method, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (S.token || '') }, body: body ? JSON.stringify(body) : undefined });
@@ -92,8 +93,8 @@ VIEWS.pos = async () => {
     <div class="silo-strip">${S.stock.filter((i) => i.kind === 'bean' || i.low).map((i) => `<div class="mini ${i.low ? 'low' : ''}">${siloSVG(i, 70)}<div>${esc(i.name.split(' - ').pop())}</div><small>${qtyFmt(i.quantity, i.unit)}</small></div>`).join('')}</div>
     <div class="grid pos"><div class="card"><div class="cats">${cats.map((c) => `<button class="chip ${c === S.cat ? 'active' : ''}" data-act="cat" data-id="${esc(c)}">${esc(c)}</button>`).join('')}</div>
       <div class="products">${prods.filter((p) => p.category === S.cat).map((p) => `<button class="prod ${p.can_make < 1 ? 'out' : ''}" data-act="add" data-id="${p.id}">
-        <div class="n">${esc(p.name)}</div><div class="p">${money(p.price)}</div><div class="s">${p.can_make < 1 ? 'ناموجود' : 'قابل فروش: ' + nf.format(p.can_make)}</div></button>`).join('')}</div></div>
-      <div class="card"><h3>سفارش جاری</h3>${lines.length ? lines.map((l) => `<div class="cart-row"><span class="nm">${esc(l.p.name)}<br><small>${money(lt(l.p, l.q))}</small></span>
+        <div class="n">${esc(p.name)}</div><div class="p">${money(pe(p))}</div><div class="s">${p.can_make < 1 ? 'ناموجود' : 'قابل فروش: ' + nf.format(p.can_make)}</div></button>`).join('')}</div></div>
+      <div class="card"><h3>سفارش جاری</h3><div style="margin:-4px 0 8px"><button class="btn small ${S.cust ? '' : 'ghost'}" data-act="posCustomer">👤 ${S.cust ? esc(S.cust.name) + ' (قیمت اختصاصی)' : 'انتخاب مشتری'}</button> ${S.cust ? '<button class="btn small ghost" data-act="posCustomer" data-id="off">✕</button>' : ''}</div>${lines.length ? lines.map((l) => `<div class="cart-row"><span class="nm">${esc(l.p.name)}<br><small>${money(lt(l.p, l.q))}</small></span>
         <span class="qty"><button data-act="dec" data-id="${l.p.id}">−</button><b>${l.p.type === 'bulk' ? Weight.describe(l.q) : nf.format(l.q)}</b><button data-act="add" data-id="${l.p.id}">+</button></span></div>`).join('') : '<p style="color:var(--mute)">محصولی انتخاب نشده</p>'}
         <div class="total"><span>جمع</span><span>${money(total)}</span></div>
         ${S.disc && lines.length ? `<div class="total"><span>تخفیف ${S.disc.type === 'percent' ? nf.format(S.disc.value) + '٪' : ''} <button class="btn small ghost" data-act="discount" data-id="off">✕</button></span><span>− ${money(discOf(total))}</span></div><div class="total"><span><b>قابل پرداخت</b></span><span><b>${money(total - discOf(total))}</b></span></div>` : ''}
@@ -205,7 +206,7 @@ const A = {
     S.cart.set(p.id, cur + 1); await refreshMain();
   },
   dec: async ({ id }) => { const k = Number(id); const isBulk = S.products.find((x) => x.id === k)?.type === 'bulk'; const q = isBulk ? 0 : (S.cart.get(k) || 0) - 1; q > 0 ? S.cart.set(k, q) : S.cart.delete(k); await refreshMain(); },
-  clear: async () => { S.cart.clear(); S.disc = null; await refreshMain(); },
+  clear: async () => { S.cart.clear(); S.disc = null; S.cust = null; S.prices = null; await refreshMain(); },
   pay: async ({ id }) => (id === 'credit' ? creditPicker() : submitOrder(id)),
   void: async ({ id }) => modal('ابطال سفارش', `<p>سفارش ${nf.format(id)} ابطال شود و مواد به سیلوها برگردد؟</p>`, { ok: 'ابطال', onOk: async () => { await api(`/api/orders/${id}/void`, 'POST'); toast('ابطال شد'); await refreshMain(); } }),
   receive: ({ id }) => stockMove(id, 'receive', 'پر کردن سیلو', 'مقدار اضافه‌شده'),
@@ -237,8 +238,8 @@ async function submitOrder(method, customer, payment_ref, extra = {}) {
   const lines = [...S.cart].map(([pid, q]) => ({ p: S.products.find((x) => x.id === pid), q }));
   try {
     const gross = lines.reduce((s, l) => s + lt(l.p, l.q), 0), disc = discOf(gross);
-    const r = await api('/api/orders', 'POST', { items, payment_method: method, customer_id: customer?.id, payment_ref, ...extra, ...(disc ? { discount: { type: S.disc.type, value: S.disc.value }, approver: S.disc.approver } : {}) });
-    S.cart.clear(); S.disc = null;
+    const r = await api('/api/orders', 'POST', { items, payment_method: method, customer_id: customer?.id ?? S.cust?.id, payment_ref, ...extra, ...(disc ? { discount: { type: S.disc.type, value: S.disc.value }, approver: S.disc.approver } : {}) });
+    S.cart.clear(); S.disc = null; S.cust = null; S.prices = null;
     modal('سفارش ثبت شد', `<div id="receipt-print" class="receipt"><p><b>فیش شماره ${nf.format(r.id)}</b><br>${fdt(new Date().toISOString())}${customer ? `<br>مشتری: ${esc(customer.name)}` : ''}</p>
       ${lines.map((l) => `<div style="display:flex;justify-content:space-between"><span>${esc(l.p.name)} ${qtl(l.p, l.q)}</span><span>${money(lt(l.p, l.q))}</span></div>`).join('')}
       ${r.discount ? `<div style="display:flex;justify-content:space-between"><span>تخفیف</span><span>− ${money(r.discount)}</span></div>` : ''}${method === 'split' ? `<div style="display:flex;justify-content:space-between"><span>نقد</span><span>${money(extra.cash_amount)}</span></div><div style="display:flex;justify-content:space-between"><span>کارت</span><span>${money(r.total - extra.cash_amount)}</span></div>` : ''}
@@ -249,15 +250,15 @@ async function submitOrder(method, customer, payment_ref, extra = {}) {
   } catch (e) { toast(e.message, true); await refreshMain(); }
 }
 function bulkPrompt(p, cur) {
-  modal(p.name + ' — وزنی', `<p class="mute">قیمت هر کیلو: ${money(p.price)}. مثال: ۲ کیلو و نیم، ۲/۵ کیلو، ۷۵۰ گرم</p>
+  modal(p.name + ' — وزنی', `<p class="mute">قیمت هر کیلو: ${money(pe(p))}. مثال: ۲ کیلو و نیم، ۲/۵ کیلو، ۷۵۰ گرم</p>
     <label>وزن</label><input id="bw" value="${cur ? Weight.describe(cur).replace(/ \(.*\)/, '') : ''}" autofocus>
     <label>یا مبلغ (تومان، مثلاً ۵۰۰ هزار)</label><input id="ba"><div id="bs" class="total"></div>`, { ok: 'افزودن', onOk: () => {
-      const a = $('#ba').value.trim(); let g = a ? Weight.gramsFor(p.price, Weight.parseAmount(a) || 0) : (Weight.parseWeight($('#bw').value).grams || 0);
+      const a = $('#ba').value.trim(); let g = a ? Weight.gramsFor(pe(p), Weight.parseAmount(a) || 0) : (Weight.parseWeight($('#bw').value).grams || 0);
       if (g < 50 || g > p.can_make) { toast(g < 50 ? 'حداقل ۵۰ گرم' : 'موجودی سیلو کافی نیست', true); return false; }
       S.cart.set(p.id, g); refreshMain();
     } });
-  const upd = () => { const a = $('#ba').value.trim(); const g = a ? Weight.gramsFor(p.price, Weight.parseAmount(a) || 0) : (Weight.parseWeight($('#bw').value).grams || 0);
-    $('#bs').textContent = g ? `${Weight.describe(g)} = ${money(a ? Weight.parseAmount(a) : Weight.priceFor(p.price, g))}` : ''; };
+  const upd = () => { const a = $('#ba').value.trim(); const g = a ? Weight.gramsFor(pe(p), Weight.parseAmount(a) || 0) : (Weight.parseWeight($('#bw').value).grams || 0);
+    $('#bs').textContent = g ? `${Weight.describe(g)} = ${money(a ? Weight.parseAmount(a) : Weight.priceFor(pe(p), g))}` : ''; };
   $('#bw').oninput = upd; $('#ba').oninput = upd; upd();
 }
 function stockMove(id, type, title, label) {

@@ -56,6 +56,7 @@ function updateBar() {
 // ---------- views ----------
 async function loadBase() {
   [CFG, MENU] = await Promise.all([api('/api/shop/config'), api('/api/shop/menu')]);
+  if (store.token) { try { const mp = await api('/api/shop/my-prices'); for (const m of MENU) if (mp[m.id]) m.price = mp[m.id]; } catch {} } // customer's own price list
   $('#cafeName').textContent = '☕ ' + CFG.cafe_name; document.title = CFG.cafe_name + ' | قهوه، دان و پودر، تجهیزات کافه';
   const c = store.cart; for (const id of Object.keys(c)) { const p = MENU.find((m) => m.id === Number(id)); if (!p || !p.available) delete c[id]; else c[id] = Math.min(c[id], p.max); } store.cart = c;
   if (typeof BK !== 'undefined') BK.lines = BK.lines.filter((l) => bulkCalc(l)?.p.available);

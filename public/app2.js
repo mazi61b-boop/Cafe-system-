@@ -44,7 +44,7 @@ function custRows() {
   const rows = (S.customers || []).filter((c) => !q || c.name.includes(q) || (c.phone || '').includes(q));
   return rows.map((c) => `<tr><td>${esc(c.name)}${c.active ? '' : ' <small class="neg">(غیرفعال)</small>'}</td><td dir="ltr" style="text-align:right">${esc(c.phone || '—')}</td><td>${SETTLE[c.settle_type]}</td>
     <td>${c.settle_type === 'cash' ? '—' : c.credit_limit ? money(c.credit_limit) : 'بدون سقف'}</td><td>${balText(c.balance)}</td>
-    <td class="${c.overdue ? 'neg' : ''}">${jdate(c.due_date)}</td><td><button class="btn small ghost" data-act="cust" data-id="${c.id}">حساب</button></td></tr>`).join('') || '<tr><td colspan="7">مشتری‌ای پیدا نشد</td></tr>';
+    <td class="${c.overdue ? 'neg' : ''}">${jdate(c.due_date)}</td><td><button class="btn small ghost" data-act="cust" data-id="${c.id}">حساب</button>${isManager() ? ` <button class="btn small ghost" data-act="custPrices" data-id="${c.id}">قیمت‌ها${c.kind === 'wholesale' ? ' (عمده)' : ''}</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7">مشتری‌ای پیدا نشد</td></tr>';
 }
 document.addEventListener('input', (e) => { if (e.target.id === 'cq') { S.cq = e.target.value; $('#custRows').innerHTML = custRows(); } });
 

@@ -13,7 +13,7 @@ const DEV_OTP = !SMS_KEY && !PROD; // show the SMS code in the API response only
 const PENDING_MINUTES = Number(process.env.PENDING_MINUTES || 20); // unpaid online orders release their reserved stock after this long
 const OTP_TTL_MS = 2 * 60 * 1000;
 const SESSION_MS = 30 * 24 * 3600 * 1000;
-export default function registerShop({ db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, addMovement, productsView, buildOrder, assertStock, saveLines, restoreStock, getSetting, setSetting, GRINDS, components, BULK_MIN, BULK_MAX }) {
+export default function registerShop({ db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, addMovement, productsView, buildOrder, assertStock, saveLines, restoreStock, getSetting, setSetting, GRINDS, components, BULK_MIN, BULK_MAX, effectivePrice }) {
 // stages depend on what was ordered: drinks are made, beans are weighed (+ ground on request) and packed
 function flowFor(o) {
   const items = db.prepare('SELECT type, grind FROM order_items WHERE order_id=?').all(o.id);
@@ -147,7 +147,7 @@ const stampStage = (id, stage) => {
       const gearIn = Array.isArray(body.gear_items) ? body.gear_items : [];
       const hasMenu = Array.isArray(body.items) && body.items.length;
       if (!hasMenu && !gearIn.length) throw bad('سفارش خالی است');
-      const b0 = hasMenu ? buildOrder(body.items) : { lines: [], need: new Map(), total: 0 };
+      const b0 = hasMenu ? buildOrder(body.items, user.customer_id) : { lines: [], need: new Map(), total: 0 };
       const { lines, need } = b0; const gearLines = []; let gearTotal = 0, gearShip = 0;
       for (const gi of gearIn) {
         const e = db.prepare('SELECT * FROM equipment WHERE id=? AND active=1').get(Number(gi.equipment_id)); const q = Math.floor(Number(gi.qty));

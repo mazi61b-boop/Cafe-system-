@@ -54,8 +54,10 @@ export default function registerCredit({ db, route, tx, bad, audit, now, M, ANY,
     const settle = manager && ['cash', 'weekly', 'monthly'].includes(body.settle_type) ? body.settle_type : 'cash';
     const limit = manager ? Math.max(0, Math.round(Number(body.credit_limit) || 0)) : 0;
     try {
-      const id = Number(db.prepare('INSERT INTO customers(name,phone,settle_type,credit_limit,address,created_at) VALUES(?,?,?,?,?,?)')
-        .run(name, phone, settle, limit, body.address || null, now()).lastInsertRowid);
+      const kind = manager && body.kind === 'wholesale' ? 'wholesale' : 'retail';
+      const pct = manager ? Math.max(-90, Math.min(200, Number(body.price_adjust_pct) || 0)) : 0;
+      const id = Number(db.prepare('INSERT INTO customers(name,phone,settle_type,credit_limit,address,created_at,kind,price_adjust_pct,sms_optin) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(name, phone, settle, limit, body.address || null, now(), kind, pct, body.sms_optin && phone ? 1 : 0).lastInsertRowid);
       audit(user, 'customer.create', name);
       return view(db.prepare('SELECT * FROM customers WHERE id=?').get(id));
     } catch (e) {

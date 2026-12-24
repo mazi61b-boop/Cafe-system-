@@ -1,6 +1,6 @@
 // Service worker: caches the app shell so the shop opens instantly and shows a friendly screen offline.
 // API calls are never cached (menu, stock and payments must always be live).
-const CACHE = 'cafe-shop-v3';
+const CACHE = 'cafe-shop-v4';
 const SHELL = ['/shop/', '/shop/shop.css', '/shop/shop.js', '/shop/gear.js', '/shop/bulk.js', '/weight.js', '/shop/manifest.webmanifest', '/shop/icons/icon-192.png', '/shop/icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });

@@ -12,6 +12,7 @@ import registerWarehouse from './warehouse.js';
 import registerShop from './shop.js';
 import registerStaff from './staff.js';
 import registerSales from './sales.js';
+import registerMarketing from './marketing.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -80,6 +81,13 @@ CREATE TABLE IF NOT EXISTS returns(
   amount INTEGER NOT NULL, method TEXT NOT NULL, restock INTEGER NOT NULL DEFAULT 0, note TEXT, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS return_items(
   id INTEGER PRIMARY KEY, return_id INTEGER NOT NULL REFERENCES returns(id), order_item_id INTEGER NOT NULL, qty INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS customer_prices(
+  customer_id INTEGER NOT NULL REFERENCES customers(id), product_id INTEGER NOT NULL, price INTEGER NOT NULL, PRIMARY KEY(customer_id, product_id));
+CREATE TABLE IF NOT EXISTS campaigns(
+  id INTEGER PRIMARY KEY, text TEXT NOT NULL, audience TEXT NOT NULL, total INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'sending', simulated INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sms_log(
+  id INTEGER PRIMARY KEY, campaign_id INTEGER, phone TEXT NOT NULL, status TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_ledger_customer ON ledger(customer_id);
 CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, channel);
 `);
@@ -104,6 +112,9 @@ CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, channel);
       DROP TABLE orders; ALTER TABLE orders_new RENAME TO orders;
       CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, channel); COMMIT; PRAGMA foreign_keys = ON;`);
   }
+  if (!cols('customers').includes('kind')) db.exec("ALTER TABLE customers ADD COLUMN kind TEXT NOT NULL DEFAULT 'retail'");
+  if (!cols('customers').includes('price_adjust_pct')) db.exec('ALTER TABLE customers ADD COLUMN price_adjust_pct REAL NOT NULL DEFAULT 0');
+  if (!cols('customers').includes('sms_optin')) db.exec('ALTER TABLE customers ADD COLUMN sms_optin INTEGER NOT NULL DEFAULT 0');
   // allow the loose-by-weight product type in databases created before it existed
   if (!/'bulk'/.test(db.prepare("SELECT sql FROM sqlite_master WHERE name='products'").get().sql)) {
     db.exec(`PRAGMA foreign_keys = OFF; BEGIN;
@@ -240,11 +251,20 @@ function productsView() {
 // ---------- shared order helpers (register + web shop) ----------
 const GRINDS = { whole: 'دان کامل', espresso: 'اسپرسو', moka: 'موکاپات', filter: 'فیلتر / V60', french: 'فرنچ‌پرس' };
 const BULK_MIN = 50, BULK_MAX = 20000; // grams
-function buildOrder(items) {
+// A customer may have their own price list: per-product override, else a % adjustment (negative = discount, positive = markup)
+function effectivePrice(p, customerId) {
+  if (!customerId) return p.price;
+  const o = db.prepare('SELECT price FROM customer_prices WHERE customer_id=? AND product_id=?').get(customerId, p.id);
+  if (o) return o.price;
+  const pct = db.prepare('SELECT price_adjust_pct FROM customers WHERE id=?').get(customerId)?.price_adjust_pct || 0;
+  return pct ? Math.max(0, Math.round((p.price * (1 + pct / 100)) / 100) * 100) : p.price;
+}
+function buildOrder(items, customerId) {
   if (!Array.isArray(items) || !items.length) throw bad('سفارش خالی است');
   const need = new Map(); const lines = []; let total = 0;
   for (const it of items) {
-    const p = db.prepare('SELECT * FROM products WHERE id=? AND active=1').get(Number(it.product_id));
+    let p = db.prepare('SELECT * FROM products WHERE id=? AND active=1').get(Number(it.product_id));
+    if (p && customerId) p = { ...p, price: effectivePrice(p, customerId) };
     if (p && p.type === 'bulk') {
       const hasAmount = it.amount !== undefined && it.amount !== null && it.amount !== '';
       let grams, lineTotal;
@@ -451,7 +471,9 @@ route('POST', '/api/orders', ANY, ({ body, user }) => tx(() => {
   const shift = currentShift();
   if (!shift) throw bad('ابتدا شیفت را باز کنید', 409);
   if (!['cash', 'card', 'credit', 'split'].includes(body.payment_method)) throw bad('روش پرداخت نامعتبر است');
-  const built = buildOrder(body.items);
+  const pc = body.customer_id ? db.prepare('SELECT * FROM customers WHERE id=? AND active=1').get(Number(body.customer_id)) : null;
+  if (body.customer_id && !pc) throw bad('مشتری پیدا نشد');
+  const built = buildOrder(body.items, pc?.id);
   const { lines, need } = built;
   assertStock(need);
   // discount (percent or fixed amount); anyone but a manager needs a manager's PIN
@@ -474,7 +496,7 @@ route('POST', '/api/orders', ANY, ({ body, user }) => tx(() => {
   }
   let customer = null;
   if (body.payment_method === 'credit') {
-    customer = db.prepare('SELECT * FROM customers WHERE id=? AND active=1').get(Number(body.customer_id));
+    customer = pc;
     if (!customer) throw bad('برای نسیه مشتری را انتخاب کنید');
     if (customer.settle_type === 'cash') throw bad('این مشتری حساب نسیه ندارد', 409);
     const bal = balanceOf(customer.id);
@@ -483,7 +505,7 @@ route('POST', '/api/orders', ANY, ({ body, user }) => tx(() => {
   }
   const t = now();
   const oid = Number(db.prepare('INSERT INTO orders(shift_id,channel,total,payment_method,user_id,customer_id,created_at,paid_at,payment_ref,discount,discount_by,cash_part,card_part) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    .run(shift.id, 'pos', total, body.payment_method, user.id, customer?.id ?? null, t, t, ['card', 'split'].includes(body.payment_method) && body.payment_ref ? String(body.payment_ref).slice(0, 40) : null, discount, discountBy, cashPart, cardPart).lastInsertRowid);
+    .run(shift.id, 'pos', total, body.payment_method, user.id, pc?.id ?? null, t, t, ['card', 'split'].includes(body.payment_method) && body.payment_ref ? String(body.payment_ref).slice(0, 40) : null, discount, discountBy, cashPart, cardPart).lastInsertRowid);
   saveLines(oid, lines);
   for (const [id, q] of need) addMovement(id, -q, 'sale', String(oid), user.id);
   if (customer) {
@@ -545,13 +567,14 @@ route('GET', '/api/audit', M, () => db.prepare('SELECT * FROM audit_logs ORDER B
 // ---------- phase 2 modules ----------
 const hooks = { after: [] };
 const ctx = { db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, components, addMovement, currentShift,
-  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView, GRINDS, hooks, BULK_MIN, BULK_MAX, hashPin, approvedBy, shiftSummary };
+  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView, GRINDS, hooks, BULK_MIN, BULK_MAX, hashPin, approvedBy, shiftSummary, effectivePrice, CUSTOMER: ['customer'] };
 registerWarehouse(ctx);
 registerEquipment(ctx);
 registerCredit(ctx);
 registerShop(ctx);
 registerStaff(ctx);
 registerSales(ctx);
+registerMarketing(ctx);
 
 // ---------- http ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
@@ -601,6 +624,7 @@ const server = http.createServer(async (req, res) => {
     const inShop = url.pathname === '/shop' || url.pathname.startsWith('/shop/');
     const fallback = path.join(PUB, inShop ? 'shop/index.html' : 'index.html');
     let file = path.normalize(path.join(PUB, url.pathname === '/shop' ? 'shop/index.html' : url.pathname));
+    if (file.startsWith(PUB) && fs.existsSync(file) && fs.statSync(file).isDirectory() && fs.existsSync(path.join(file, 'index.html')) && !inShop) file = path.join(file, 'index.html');
     if (!file.startsWith(PUB) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = fallback;
     const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin' };
     if (file.endsWith('sw.js') || file.endsWith('.html')) headers['Cache-Control'] = 'no-cache';
