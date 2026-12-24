@@ -10,6 +10,7 @@ import registerCredit from './credit.js';
 import registerEquipment from './equipment.js';
 import registerWarehouse from './warehouse.js';
 import registerShop from './shop.js';
+import registerStaff from './staff.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -284,11 +285,28 @@ const route = (method, pattern, roles, handler) => {
 };
 const M = ['manager'], ANY = ['manager', 'cashier'], PUBLIC = null;
 
+const loginFails = new Map(); // user id -> { n, until }
 route('POST', '/api/login', PUBLIC, ({ body }) => {
-  const u = db.prepare('SELECT * FROM users WHERE pin_hash=? AND active=1').get(hashPin(String(body.pin ?? '')));
-  if (!u) throw bad('رمز اشتباه است', 401);
+  const pin = String(body.pin ?? '');
+  let u;
+  if (body.user_id) {
+    u = db.prepare('SELECT * FROM users WHERE id=? AND active=1').get(Number(body.user_id));
+    if (!u) throw bad('کاربر پیدا نشد', 401);
+    const f = loginFails.get(u.id);
+    if (f?.until > Date.now()) throw bad('تلاش‌های ناموفق زیاد بود؛ یک دقیقه بعد دوباره امتحان کنید', 429);
+    if (u.pin_hash !== hashPin(pin)) {
+      const n = (f?.n || 0) + 1; loginFails.set(u.id, { n, until: n >= 5 ? Date.now() + 60000 : 0 }); if (n >= 5) loginFails.set(u.id, { n: 0, until: Date.now() + 60000 });
+      throw bad('رمز اشتباه است', 401);
+    }
+    loginFails.delete(u.id);
+  } else { // legacy: PIN only (works only while it is unique among active users)
+    const all = db.prepare('SELECT * FROM users WHERE pin_hash=? AND active=1').all(hashPin(pin));
+    if (all.length !== 1) throw bad('رمز اشتباه است', 401);
+    u = all[0];
+  }
   const token = crypto.randomBytes(24).toString('hex');
-  const user = { id: u.id, name: u.name, role: u.role };
+  const user = { id: u.id, name: u.name, role: u.role, exp: Date.now() + 12 * 3600e3 };
+  audit(user, 'login', null);
   sessions.set(token, user);
   return { token, user };
 });
@@ -468,11 +486,12 @@ route('GET', '/api/audit', M, () => db.prepare('SELECT * FROM audit_logs ORDER B
 // ---------- phase 2 modules ----------
 const hooks = { after: [] };
 const ctx = { db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, components, addMovement, currentShift,
-  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView, GRINDS, hooks, BULK_MIN, BULK_MAX };
+  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView, GRINDS, hooks, BULK_MIN, BULK_MAX, hashPin };
 registerWarehouse(ctx);
 registerEquipment(ctx);
 registerCredit(ctx);
 registerShop(ctx);
+registerStaff(ctx);
 
 // ---------- http ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
