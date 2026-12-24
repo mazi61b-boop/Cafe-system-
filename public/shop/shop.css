@@ -124,3 +124,9 @@ label.grind { margin: 8px 0 0; font-size: 13px; } label.grind select { padding: 
 .gst { display: inline-block; font-size: 12px; padding: 3px 10px; border-radius: 999px; background: #eee3d3; } .gst.sold { background: #dcebdf; color: #2f6b47; } .gst.cancelled { background: #f6dcd7; color: #a63626; } .gst.contacted { background: #fff1db; color: #8a5a20; }
 .back { color: var(--brand); text-decoration: none; }
 @media (min-width: 700px) { .ggrid { grid-template-columns: repeat(4, 1fr); } }
+
+/* loose coffee by weight / money */
+.add.wide { width: auto; padding: 0 14px; font-size: 14px; font-weight: 700; white-space: nowrap; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.bsum { margin: 14px 0 6px; padding: 12px 14px; border-radius: 14px; background: #fbf4e6; border: 1px dashed #c9a46a; }
+.bsum .row { display: flex; justify-content: space-between; padding: 3px 0; }

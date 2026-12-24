@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS stock_movements(
   delta REAL NOT NULL, reason TEXT NOT NULL, ref TEXT, user_id INTEGER, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS products(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,
-  type TEXT NOT NULL CHECK(type IN ('drink','retail')), price INTEGER NOT NULL,
+  type TEXT NOT NULL CHECK(type IN ('drink','retail','bulk')), price INTEGER NOT NULL,
   pack_item_id INTEGER REFERENCES stock_items(id), pack_qty REAL, active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS recipes(
   product_id INTEGER NOT NULL REFERENCES products(id), stock_item_id INTEGER NOT NULL REFERENCES stock_items(id),
@@ -89,10 +89,21 @@ CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status, channel);
       COMMIT; PRAGMA foreign_keys = ON;`);
   }
   const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+  // allow the loose-by-weight product type in databases created before it existed
+  if (!/'bulk'/.test(db.prepare("SELECT sql FROM sqlite_master WHERE name='products'").get().sql)) {
+    db.exec(`PRAGMA foreign_keys = OFF; BEGIN;
+      CREATE TABLE products_new(id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,
+        type TEXT NOT NULL CHECK(type IN ('drink','retail','bulk')), price INTEGER NOT NULL,
+        pack_item_id INTEGER REFERENCES stock_items(id), pack_qty REAL, active INTEGER NOT NULL DEFAULT 1);
+      INSERT INTO products_new SELECT id,name,category,type,price,pack_item_id,pack_qty,active FROM products;
+      DROP TABLE products; ALTER TABLE products_new RENAME TO products;
+      COMMIT; PRAGMA foreign_keys = ON;`);
+  }
   for (const c of ['credit_sales', 'cash_collected', 'card_collected'])
     if (!cols('shifts').includes(c)) db.exec(`ALTER TABLE shifts ADD COLUMN ${c} INTEGER`);
   if (!cols('order_items').includes('equipment_id')) db.exec('ALTER TABLE order_items ADD COLUMN equipment_id INTEGER');
   if (!cols('order_items').includes('grind')) db.exec('ALTER TABLE order_items ADD COLUMN grind TEXT');
+  if (!cols('order_items').includes('unit')) db.exec('ALTER TABLE order_items ADD COLUMN unit TEXT');
   if (!cols('orders').includes('payment_ref')) db.exec('ALTER TABLE orders ADD COLUMN payment_ref TEXT');
   if (!cols('orders').includes('stage_log')) db.exec('ALTER TABLE orders ADD COLUMN stage_log TEXT');
 }
@@ -136,6 +147,7 @@ function seed() {
   p.run('دان اسپرسو ۲۵۰ گرم', 'دان و پودر', 'retail', 280000, beanA, 250);
   p.run('دان اسپرسو ۵۰۰ گرم', 'دان و پودر', 'retail', 540000, beanA, 500);
   p.run('دان اسپرسو ۱ کیلو', 'دان و پودر', 'retail', 1050000, beanA, 1000);
+  p.run('دان اسپرسو (وزنی؛ هر کیلو)', 'دان و پودر', 'bulk', 1050000, beanA, null);
   p.run('پودر کاکائو ۲۵۰ گرم', 'دان و پودر', 'retail', 190000, cocoa, 250);
 }
 seed();
@@ -144,6 +156,8 @@ seed();
 const components = (product) =>
   product.type === 'retail'
     ? [{ stock_item_id: product.pack_item_id, qty: product.pack_qty }]
+    : product.type === 'bulk' // sold loose by weight: order qty is in grams, 1 g of silo per unit
+    ? [{ stock_item_id: product.pack_item_id, qty: 1 }]
     : db.prepare('SELECT stock_item_id, qty FROM recipes WHERE product_id=?').all(product.id);
 
 function addMovement(itemId, delta, reason, ref, userId) {
@@ -206,11 +220,30 @@ function productsView() {
 
 // ---------- shared order helpers (register + web shop) ----------
 const GRINDS = { whole: 'دان کامل', espresso: 'اسپرسو', moka: 'موکاپات', filter: 'فیلتر / V60', french: 'فرنچ‌پرس' };
+const BULK_MIN = 50, BULK_MAX = 20000; // grams
 function buildOrder(items) {
   if (!Array.isArray(items) || !items.length) throw bad('سفارش خالی است');
   const need = new Map(); const lines = []; let total = 0;
   for (const it of items) {
     const p = db.prepare('SELECT * FROM products WHERE id=? AND active=1').get(Number(it.product_id));
+    if (p && p.type === 'bulk') {
+      const hasAmount = it.amount !== undefined && it.amount !== null && it.amount !== '';
+      let grams, lineTotal;
+      if (hasAmount) { // buying by money: charge exactly that amount, weigh what it buys
+        lineTotal = Math.round(Number(it.amount));
+        if (!(lineTotal >= 1000)) throw bad('مبلغ نامعتبر است');
+        grams = Math.floor((lineTotal * 1000) / p.price);
+      } else {
+        grams = Math.round(Number(it.grams ?? it.qty));
+        if (!Number.isFinite(grams)) throw bad('وزن نامعتبر است');
+        lineTotal = Math.round((p.price * grams) / 1000 / 100) * 100;
+      }
+      if (grams < BULK_MIN || grams > BULK_MAX) throw bad(`وزن باید بین ${BULK_MIN} گرم و ${BULK_MAX / 1000} کیلوگرم باشد`);
+      const grind = db.prepare('SELECT kind FROM stock_items WHERE id=?').get(p.pack_item_id)?.kind === 'bean' ? (GRINDS[it.grind] ? it.grind : 'whole') : null;
+      lines.push({ p, qty: grams, grind, unit: 'g', unitPrice: lineTotal / grams }); total += lineTotal;
+      need.set(p.pack_item_id, (need.get(p.pack_item_id) || 0) + grams);
+      continue;
+    }
     const qty = Math.floor(Number(it.qty));
     if (!p || !(qty > 0) || qty > 100) throw bad('آیتم سفارش نامعتبر است');
     let grind = null;
@@ -229,8 +262,9 @@ function assertStock(need) {
   }
 }
 function saveLines(orderId, lines) {
-  for (const { p, qty, grind } of lines)
-    db.prepare('INSERT INTO order_items(order_id,product_id,name,type,qty,price,grind) VALUES(?,?,?,?,?,?,?)').run(orderId, p.id, p.name, p.type, qty, p.price, grind ?? null);
+  for (const { p, qty, grind, unit, unitPrice } of lines)
+    db.prepare('INSERT INTO order_items(order_id,product_id,name,type,qty,price,grind,unit) VALUES(?,?,?,?,?,?,?,?)')
+      .run(orderId, p.id, p.name, p.type === 'bulk' ? 'retail' : p.type, qty, unitPrice ?? p.price, grind ?? null, unit ?? null);
 }
 function restoreStock(orderId, reason, userId) {
   for (const it of db.prepare('SELECT * FROM order_items WHERE order_id=?').all(orderId)) {
@@ -265,18 +299,18 @@ route('PUT', '/api/products/:id', M, ({ params, body, user }) => saveProduct(Num
 
 function saveProduct(id, b, user) {
   const name = String(b.name ?? '').trim();
-  if (!name || !(b.price >= 0) || !['drink', 'retail'].includes(b.type)) throw bad('اطلاعات محصول ناقص است');
+  if (!name || !(b.price >= 0) || !['drink', 'retail', 'bulk'].includes(b.type)) throw bad('اطلاعات محصول ناقص است');
   return tx(() => {
     if (id === null) {
       id = Number(db.prepare('INSERT INTO products(name,category,type,price,pack_item_id,pack_qty,active) VALUES(?,?,?,?,?,?,?)')
         .run(name, b.category || (b.type === 'drink' ? 'نوشیدنی' : 'دان و پودر'), b.type, Math.round(b.price),
-          b.type === 'retail' ? b.pack_item_id : null, b.type === 'retail' ? b.pack_qty : null, b.active === false ? 0 : 1).lastInsertRowid);
+          b.type !== 'drink' ? b.pack_item_id : null, b.type === 'retail' ? b.pack_qty : null, b.active === false ? 0 : 1).lastInsertRowid);
       audit(user, 'product.create', name);
     } else {
       const old = db.prepare('SELECT * FROM products WHERE id=?').get(id);
       if (!old) throw bad('محصول پیدا نشد', 404);
       db.prepare('UPDATE products SET name=?,category=?,price=?,pack_item_id=?,pack_qty=?,active=? WHERE id=?')
-        .run(name, b.category || old.category, Math.round(b.price), old.type === 'retail' ? b.pack_item_id ?? old.pack_item_id : null,
+        .run(name, b.category || old.category, Math.round(b.price), old.type !== 'drink' ? b.pack_item_id ?? old.pack_item_id : null,
           old.type === 'retail' ? b.pack_qty ?? old.pack_qty : null, b.active === false ? 0 : 1, id);
       if (old.price !== Math.round(b.price)) audit(user, 'product.price', `${name}: ${old.price} -> ${Math.round(b.price)}`);
     }
@@ -434,7 +468,7 @@ route('GET', '/api/audit', M, () => db.prepare('SELECT * FROM audit_logs ORDER B
 // ---------- phase 2 modules ----------
 const hooks = { after: [] };
 const ctx = { db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, components, addMovement, currentShift,
-  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView, GRINDS, hooks };
+  balanceOf, getSetting, setSetting, productsView, buildOrder, assertStock, saveLines, restoreStock, stockView, GRINDS, hooks, BULK_MIN, BULK_MAX };
 registerWarehouse(ctx);
 registerEquipment(ctx);
 registerCredit(ctx);
@@ -482,9 +516,12 @@ const server = http.createServer(async (req, res) => {
       return res.end(JSON.stringify(out ?? null));
     }
     // static files: staff app at /, customer shop (PWA) at /shop/
+    // customers who open the bare domain land in the shop; staff use /staff
+    if (url.pathname === '/') { res.writeHead(302, { Location: '/shop/' }); return res.end(); }
+    if (url.pathname === '/staff' || url.pathname === '/staff/') url.pathname = '/index.html';
     const inShop = url.pathname === '/shop' || url.pathname.startsWith('/shop/');
     const fallback = path.join(PUB, inShop ? 'shop/index.html' : 'index.html');
-    let file = path.normalize(path.join(PUB, url.pathname === '/' ? 'index.html' : url.pathname === '/shop' ? 'shop/index.html' : url.pathname));
+    let file = path.normalize(path.join(PUB, url.pathname === '/shop' ? 'shop/index.html' : url.pathname));
     if (!file.startsWith(PUB) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = fallback;
     const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin' };
     if (file.endsWith('sw.js') || file.endsWith('.html')) headers['Cache-Control'] = 'no-cache';

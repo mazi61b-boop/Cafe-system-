@@ -14,6 +14,9 @@ const toEn = (s) => String(s ?? '').replace(/[۰-۹]/g, (d) => d.charCodeAt(0) -
 const num = (v) => Number(toEn(v));
 const signed = (n) => `<span class="${n < 0 ? 'neg' : n > 0 ? 'pos-n' : ''}">${n > 0 ? '+' : ''}${nf.format(n)}</span>`;
 
+// loose coffee sold by weight: cart qty = grams
+const lt = (p, q) => (p.type === 'bulk' ? Weight.priceFor(p.price, q) : p.price * q);
+const qtl = (p, q) => (p.type === 'bulk' ? Weight.describe(q) : '× ' + nf.format(q));
 const S = { token: sessionStorage.getItem('token'), user: JSON.parse(sessionStorage.getItem('user') || 'null'), tab: 'pos', cat: null, cart: new Map(), products: [], stock: [], shift: null };
 
 async function api(path, method = 'GET', body) {
@@ -82,14 +85,14 @@ VIEWS.pos = async () => {
   const cats = [...new Set(prods.map((p) => p.category))];
   if (!S.cat || !cats.includes(S.cat)) S.cat = cats.includes('نوشیدنی') ? 'نوشیدنی' : cats[0];
   const lines = [...S.cart].map(([id, q]) => ({ p: S.products.find((x) => x.id === id), q })).filter((l) => l.p);
-  const total = lines.reduce((s, l) => s + l.p.price * l.q, 0);
+  const total = lines.reduce((s, l) => s + lt(l.p, l.q), 0);
   return `${S.shift ? '' : `<div class="banner">شیفت باز نیست. برای ثبت سفارش ابتدا <a href="#" data-act="tab" data-id="shift">شیفت را باز کنید</a>.</div>`}
     <div class="silo-strip">${S.stock.filter((i) => i.kind === 'bean' || i.low).map((i) => `<div class="mini ${i.low ? 'low' : ''}">${siloSVG(i, 70)}<div>${esc(i.name.split(' - ').pop())}</div><small>${qtyFmt(i.quantity, i.unit)}</small></div>`).join('')}</div>
     <div class="grid pos"><div class="card"><div class="cats">${cats.map((c) => `<button class="chip ${c === S.cat ? 'active' : ''}" data-act="cat" data-id="${esc(c)}">${esc(c)}</button>`).join('')}</div>
       <div class="products">${prods.filter((p) => p.category === S.cat).map((p) => `<button class="prod ${p.can_make < 1 ? 'out' : ''}" data-act="add" data-id="${p.id}">
         <div class="n">${esc(p.name)}</div><div class="p">${money(p.price)}</div><div class="s">${p.can_make < 1 ? 'ناموجود' : 'قابل فروش: ' + nf.format(p.can_make)}</div></button>`).join('')}</div></div>
-      <div class="card"><h3>سفارش جاری</h3>${lines.length ? lines.map((l) => `<div class="cart-row"><span class="nm">${esc(l.p.name)}<br><small>${money(l.p.price * l.q)}</small></span>
-        <span class="qty"><button data-act="dec" data-id="${l.p.id}">−</button><b>${nf.format(l.q)}</b><button data-act="add" data-id="${l.p.id}">+</button></span></div>`).join('') : '<p style="color:var(--mute)">محصولی انتخاب نشده</p>'}
+      <div class="card"><h3>سفارش جاری</h3>${lines.length ? lines.map((l) => `<div class="cart-row"><span class="nm">${esc(l.p.name)}<br><small>${money(lt(l.p, l.q))}</small></span>
+        <span class="qty"><button data-act="dec" data-id="${l.p.id}">−</button><b>${l.p.type === 'bulk' ? Weight.describe(l.q) : nf.format(l.q)}</b><button data-act="add" data-id="${l.p.id}">+</button></span></div>`).join('') : '<p style="color:var(--mute)">محصولی انتخاب نشده</p>'}
         <div class="total"><span>جمع</span><span>${money(total)}</span></div>
         <div class="pay"><button class="btn good" data-act="pay" data-id="cash" ${lines.length && S.shift ? '' : 'disabled'}>پرداخت نقد</button><button class="btn" data-act="pay" data-id="card" ${lines.length && S.shift ? '' : 'disabled'}>کارتخوان</button>
         <button class="btn ghost" style="grid-column:1/-1" data-act="pay" data-id="credit" ${lines.length && S.shift ? '' : 'disabled'}>نسیه (حساب مشتری)</button></div>
@@ -151,7 +154,7 @@ VIEWS.products = async () => {
   const sn = (id) => S.stock.find((s) => s.id === id)?.name ?? '?';
   return `<p><button class="btn" data-act="newProd">+ محصول جدید</button></p><div class="card"><table><tr><th>نام</th><th>دسته</th><th>قیمت</th><th>مصرف از سیلو</th><th>وضعیت</th><th></th></tr>
     ${S.products.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.category)}</td><td>${money(p.price)}</td>
-    <td>${p.type === 'retail' ? `${nf.format(p.pack_qty)} از ${esc(sn(p.pack_item_id))}` : (p.recipe || []).map((c) => `${nf.format(c.qty)} ${esc(sn(c.stock_item_id))}`).join('، ')}</td>
+    <td>${p.type === 'bulk' ? `وزنی از ${esc(sn(p.pack_item_id))} (قیمت هر کیلو)` : p.type === 'retail' ? `${nf.format(p.pack_qty)} از ${esc(sn(p.pack_item_id))}` : (p.recipe || []).map((c) => `${nf.format(c.qty)} ${esc(sn(c.stock_item_id))}`).join('، ')}</td>
     <td>${p.active ? 'فعال' : '<span class="neg">غیرفعال</span>'}</td><td><button class="btn small ghost" data-act="editProd" data-id="${p.id}">ویرایش</button></td></tr>`).join('')}</table></div>`;
 };
 
@@ -173,29 +176,30 @@ function productForm(p) {
   const rows = [0, 1, 2].map((i) => `<div style="display:flex;gap:6px;margin-top:6px"><select name="rs${i}"><option value="">— سیلو —</option>${siloOptions(rec[i]?.stock_item_id)}</select><input name="rq${i}" placeholder="مقدار" value="${rec[i]?.qty ?? ''}" style="width:90px"></div>`).join('');
   return `<label>نام</label><input name="name" required value="${esc(p?.name ?? '')}"><label>دسته</label><input name="category" value="${esc(p?.category ?? '')}" placeholder="نوشیدنی / دان و پودر">
     <label>قیمت (تومان)</label><input name="price" required inputmode="numeric" value="${p?.price ?? ''}">
-    ${isNew ? `<label>نوع</label><select name="type" id="ptype"><option value="drink">نوشیدنی (دستور ساخت)</option><option value="retail">بسته‌ی دان یا پودر</option></select>` : `<input type="hidden" name="type" value="${type}">`}
+    ${isNew ? `<label>نوع</label><select name="type" id="ptype"><option value="drink">نوشیدنی (دستور ساخت)</option><option value="retail">بسته‌ی دان یا پودر</option><option value="bulk">وزنی (قیمت هر کیلو)</option></select>` : `<input type="hidden" name="type" value="${type}">`}
     <div id="drinkBox" class="${type === 'drink' ? '' : 'hidden'}"><label>دستور ساخت (حداکثر ۳ ماده)</label>${rows}</div>
-    <div id="retailBox" class="${type === 'retail' ? '' : 'hidden'}"><label>سیلوی مرجع</label><select name="pack_item_id">${siloOptions(p?.pack_item_id)}</select><label>وزن بسته (گرم)</label><input name="pack_qty" inputmode="numeric" value="${p?.pack_qty ?? ''}"></div>
+    <div id="retailBox" class="${type !== 'drink' ? '' : 'hidden'}"><label>سیلوی مرجع</label><select name="pack_item_id">${siloOptions(p?.pack_item_id)}</select><div id="packBox" class="${type === 'bulk' ? 'hidden' : ''}"><label>وزن بسته (گرم)</label><input name="pack_qty" inputmode="numeric" value="${p?.pack_qty ?? ''}"></div>${type === 'bulk' ? '<p class="mute">قیمت بالا = قیمت هر کیلوگرم</p>' : ''}</div>
     ${isNew ? '' : `<label>وضعیت</label><select name="active"><option value="1" ${p.active ? 'selected' : ''}>فعال</option><option value="0" ${p.active ? '' : 'selected'}>غیرفعال</option></select>`}`;
 }
 function readProduct(d) {
   const out = { name: d.name, category: d.category, price: num(d.price), type: d.type, active: d.active !== '0' };
-  if (d.type === 'retail') { out.pack_item_id = Number(d.pack_item_id); out.pack_qty = num(d.pack_qty); } else {
+  if (d.type === 'retail' || d.type === 'bulk') { out.pack_item_id = Number(d.pack_item_id); if (d.type === 'retail') out.pack_qty = num(d.pack_qty); } else {
     out.recipe = [0, 1, 2].filter((i) => d['rs' + i] && num(d['rq' + i]) > 0).map((i) => ({ stock_item_id: Number(d['rs' + i]), qty: num(d['rq' + i]) }));
   }
   return out;
 }
-function bindTypeToggle() { $('#ptype')?.addEventListener('change', (e) => { $('#drinkBox').classList.toggle('hidden', e.target.value !== 'drink'); $('#retailBox').classList.toggle('hidden', e.target.value !== 'retail'); }); }
+function bindTypeToggle() { $('#ptype')?.addEventListener('change', (e) => { $('#drinkBox').classList.toggle('hidden', e.target.value !== 'drink'); $('#retailBox').classList.toggle('hidden', e.target.value === 'drink'); $('#packBox').classList.toggle('hidden', e.target.value !== 'retail'); }); }
 
 const A = {
   logout, tab: async ({ id }) => { S.tab = id; await render(); },
   cat: async ({ id }) => { S.cat = id; await refreshMain(); },
   add: async ({ id }) => {
     const p = S.products.find((x) => x.id === Number(id)); const cur = S.cart.get(p.id) || 0;
+    if (p.type === 'bulk') return bulkPrompt(p, cur);
     if (cur + 1 > p.can_make) return toast('موجودی سیلو برای این مقدار کافی نیست', true);
     S.cart.set(p.id, cur + 1); await refreshMain();
   },
-  dec: async ({ id }) => { const k = Number(id); const q = (S.cart.get(k) || 0) - 1; q > 0 ? S.cart.set(k, q) : S.cart.delete(k); await refreshMain(); },
+  dec: async ({ id }) => { const k = Number(id); const isBulk = S.products.find((x) => x.id === k)?.type === 'bulk'; const q = isBulk ? 0 : (S.cart.get(k) || 0) - 1; q > 0 ? S.cart.set(k, q) : S.cart.delete(k); await refreshMain(); },
   clear: async () => { S.cart.clear(); await refreshMain(); },
   pay: async ({ id }) => (id === 'credit' ? creditPicker() : submitOrder(id)),
   void: async ({ id }) => modal('ابطال سفارش', `<p>سفارش ${nf.format(id)} ابطال شود و مواد به سیلوها برگردد؟</p>`, { ok: 'ابطال', onOk: async () => { await api(`/api/orders/${id}/void`, 'POST'); toast('ابطال شد'); await refreshMain(); } }),
@@ -230,12 +234,24 @@ async function submitOrder(method, customer, payment_ref) {
     const r = await api('/api/orders', 'POST', { items, payment_method: method, customer_id: customer?.id, payment_ref });
     S.cart.clear();
     modal('سفارش ثبت شد', `<div id="receipt-print" class="receipt"><p><b>فیش شماره ${nf.format(r.id)}</b><br>${fdt(new Date().toISOString())}${customer ? `<br>مشتری: ${esc(customer.name)}` : ''}</p>
-      ${lines.map((l) => `<div style="display:flex;justify-content:space-between"><span>${esc(l.p.name)} × ${nf.format(l.q)}</span><span>${money(l.p.price * l.q)}</span></div>`).join('')}
+      ${lines.map((l) => `<div style="display:flex;justify-content:space-between"><span>${esc(l.p.name)} ${qtl(l.p, l.q)}</span><span>${money(lt(l.p, l.q))}</span></div>`).join('')}
       <hr><div style="display:flex;justify-content:space-between"><b>جمع (${PAY_LABEL[method]})</b><b>${money(r.total)}</b></div>
       ${r.customer_balance !== undefined ? `<div style="display:flex;justify-content:space-between"><span>مانده‌ی حساب</span><span>${money(r.customer_balance)}</span></div>` : ''}</div>
       ${r.low_stock.length ? `<p class="neg">هشدار کمبود: ${r.low_stock.map(esc).join('، ')}</p>` : ''}`, { ok: 'چاپ فیش', cancel: true, onOk: () => { window.print(); return false; } });
     await refreshMain();
   } catch (e) { toast(e.message, true); await refreshMain(); }
+}
+function bulkPrompt(p, cur) {
+  modal(p.name + ' — وزنی', `<p class="mute">قیمت هر کیلو: ${money(p.price)}. مثال: ۲ کیلو و نیم، ۲/۵ کیلو، ۷۵۰ گرم</p>
+    <label>وزن</label><input id="bw" value="${cur ? Weight.describe(cur).replace(/ \(.*\)/, '') : ''}" autofocus>
+    <label>یا مبلغ (تومان، مثلاً ۵۰۰ هزار)</label><input id="ba"><div id="bs" class="total"></div>`, { ok: 'افزودن', onOk: () => {
+      const a = $('#ba').value.trim(); let g = a ? Weight.gramsFor(p.price, Weight.parseAmount(a) || 0) : (Weight.parseWeight($('#bw').value).grams || 0);
+      if (g < 50 || g > p.can_make) { toast(g < 50 ? 'حداقل ۵۰ گرم' : 'موجودی سیلو کافی نیست', true); return false; }
+      S.cart.set(p.id, g); refreshMain();
+    } });
+  const upd = () => { const a = $('#ba').value.trim(); const g = a ? Weight.gramsFor(p.price, Weight.parseAmount(a) || 0) : (Weight.parseWeight($('#bw').value).grams || 0);
+    $('#bs').textContent = g ? `${Weight.describe(g)} = ${money(a ? Weight.parseAmount(a) : Weight.priceFor(p.price, g))}` : ''; };
+  $('#bw').oninput = upd; $('#ba').oninput = upd; upd();
 }
 function stockMove(id, type, title, label) {
   const it = S.stock.find((x) => x.id === Number(id));

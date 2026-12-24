@@ -13,7 +13,7 @@ const DEV_OTP = !SMS_KEY && !PROD; // show the SMS code in the API response only
 const PENDING_MINUTES = Number(process.env.PENDING_MINUTES || 20); // unpaid online orders release their reserved stock after this long
 const OTP_TTL_MS = 2 * 60 * 1000;
 const SESSION_MS = 30 * 24 * 3600 * 1000;
-export default function registerShop({ db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, addMovement, productsView, buildOrder, assertStock, saveLines, restoreStock, getSetting, setSetting, GRINDS }) {
+export default function registerShop({ db, route, tx, bad, audit, now, M, ANY, PUBLIC, sessions, crypto, addMovement, productsView, buildOrder, assertStock, saveLines, restoreStock, getSetting, setSetting, GRINDS, components, BULK_MIN, BULK_MAX }) {
 // stages depend on what was ordered: drinks are made, beans are weighed (+ ground on request) and packed
 function flowFor(o) {
   const items = db.prepare('SELECT type, grind FROM order_items WHERE order_id=?').all(o.id);
@@ -97,15 +97,15 @@ const stampStage = (id, stage) => {
 
   // ---------- public shop data ----------
   route('GET', '/api/shop/config', PUBLIC, () => ({
-    grinds: GRINDS,
-    cafe_name: getSetting('cafe_name', 'کافه'), shipping_fee: intSetting('shipping_fee', 0), free_shipping_over: intSetting('free_shipping_over', 0),
+    grinds: GRINDS, bulk_min: BULK_MIN, bulk_max: BULK_MAX,
+    cafe_name: getSetting('cafe_name', 'خانه قهوه'), shipping_fee: intSetting('shipping_fee', 0), free_shipping_over: intSetting('free_shipping_over', 0),
     pickup_note: getSetting('pickup_note', ''), mock_pay: MOCK_PAY, pay_enabled: MOCK_PAY || !!ZP_MERCHANT, pending_minutes: PENDING_MINUTES,
   }));
   route('GET', '/api/shop/menu', PUBLIC, () => {
     expirePending();
     return productsView().filter((p) => p.active).map((p) => ({
-      id: p.id, name: p.name, category: p.category, type: p.type, price: p.price, available: p.can_make > 0, max: Math.min(p.can_make, 20),
-      grindable: p.type === 'retail' && db.prepare('SELECT kind FROM stock_items WHERE id=?').get(p.pack_item_id)?.kind === 'bean',
+      id: p.id, name: p.name, category: p.category, type: p.type, price: p.price, available: p.can_make > 0, max: p.type === 'bulk' ? Math.min(p.can_make, BULK_MAX) : Math.min(p.can_make, 20),
+      grindable: p.type !== 'drink' && db.prepare('SELECT kind FROM stock_items WHERE id=?').get(p.pack_item_id)?.kind === 'bean',
     }));
   });
 
@@ -114,7 +114,7 @@ const stampStage = (id, stage) => {
     id: o.id, status: o.status, total: o.total, delivery_fee: o.delivery_fee, delivery_type: o.delivery_type, address: o.address,
     fulfilment: o.fulfilment, created_at: o.created_at, paid_at: o.paid_at, ref_id: o.ref_id,
     flow: flowFor(o), stage_log: o.stage_log ? JSON.parse(o.stage_log) : {},
-    items: db.prepare('SELECT name,qty,price,type,grind FROM order_items WHERE order_id=?').all(o.id).map((i) => ({ ...i, grind_name: i.grind ? GRINDS[i.grind] : null })),
+    items: db.prepare('SELECT name,qty,price,type,grind,unit FROM order_items WHERE order_id=?').all(o.id).map((i) => ({ ...i, grind_name: i.grind ? GRINDS[i.grind] : null })),
   });
   route('GET', '/api/shop/me', CUSTOMER, ({ user }) => {
     const c = db.prepare('SELECT id,name,phone,address FROM customers WHERE id=?').get(user.customer_id);
@@ -255,7 +255,7 @@ const stampStage = (id, stage) => {
         for (const it of db.prepare('SELECT * FROM order_items WHERE order_id=?').all(id)) {
           if (it.equipment_id) { gneed.push(it); continue; }
           const p = db.prepare('SELECT * FROM products WHERE id=?').get(it.product_id);
-          const comps = p.type === 'retail' ? [{ stock_item_id: p.pack_item_id, qty: p.pack_qty }] : db.prepare('SELECT stock_item_id, qty FROM recipes WHERE product_id=?').all(p.id);
+          const comps = components(p);
           for (const c of comps) need.set(c.stock_item_id, (need.get(c.stock_item_id) || 0) + c.qty * it.qty);
         }
         try { assertStock(need); for (const g of gneed) if (db.prepare('SELECT stock FROM equipment WHERE id=?').get(g.equipment_id).stock < g.qty) throw bad('x'); } catch {
@@ -297,7 +297,7 @@ const stampStage = (id, stage) => {
 
   // ---------- settings ----------
   const SETTING_KEYS = ['cafe_name', 'pickup_note', 'shipping_fee', 'free_shipping_over'];
-  route('GET', '/api/settings', M, () => ({ cafe_name: getSetting('cafe_name', 'کافه'), pickup_note: getSetting('pickup_note', ''),
+  route('GET', '/api/settings', M, () => ({ cafe_name: getSetting('cafe_name', 'خانه قهوه'), pickup_note: getSetting('pickup_note', ''),
     shipping_fee: intSetting('shipping_fee', 0), free_shipping_over: intSetting('free_shipping_over', 0), gateway: ZP_MERCHANT ? 'zarinpal' : MOCK_PAY ? 'mock' : 'none', sms: SMS_KEY ? 'kavenegar' : DEV_OTP ? 'dev' : 'none' }));
   route('PUT', '/api/settings', M, ({ body, user }) => {
     for (const k of SETTING_KEYS) {

@@ -14,7 +14,7 @@ const store = {
   get grind() { try { return JSON.parse(localStorage.getItem('shop_grind') || '{}'); } catch { return {}; } }, set grind(v) { localStorage.setItem('shop_grind', JSON.stringify(v)); },
   get del() { try { return JSON.parse(localStorage.getItem('shop_delivery') || '{}'); } catch { return {}; } }, set del(v) { localStorage.setItem('shop_delivery', JSON.stringify(v)); },
 };
-let CFG = { cafe_name: 'کافه', shipping_fee: 0, free_shipping_over: 0, pay_enabled: true };
+let CFG = { cafe_name: 'خانه قهوه', shipping_fee: 0, free_shipping_over: 0, pay_enabled: true };
 let MENU = [];
 let cat = null;
 let pollTimer = null;
@@ -36,7 +36,7 @@ const cartLines = () => Object.entries(store.cart).map(([id, q]) => ({ p: MENU.f
 const gearLines = () => Object.entries(store.gear).map(([id, q]) => ({ g: (typeof GEAR !== 'undefined' ? GEAR : []).find((x) => x.id === Number(id)), q })).filter((l) => l.g);
 const gearSub = () => gearLines().reduce((s, l) => s + l.g.price * l.q, 0);
 const gearShipFee = (type) => (type === 'ship' ? gearLines().reduce((s, l) => s + (l.g.ship_fee || 0) * l.q, 0) : 0);
-const subtotal = () => cartLines().reduce((s, l) => s + l.p.price * l.q, 0) + gearSub();
+const subtotal = () => cartLines().reduce((s, l) => s + l.p.price * l.q, 0) + gearSub() + (typeof bulkSub === 'function' ? bulkSub() : 0);
 const icon = (m) => (m.type === 'drink' ? (/لاته|کاپوچینو|شیر/.test(m.name) ? '🥛' : '☕') : /کاکائو|پودر/.test(m.name) ? '🍫' : '🫘');
 const hasDrink = () => cartLines().some((l) => l.p.type === 'drink');
 function shippingFee(type, sub) { if (type !== 'ship') return 0; return (CFG.free_shipping_over > 0 && sub >= CFG.free_shipping_over ? 0 : CFG.shipping_fee) + gearShipFee(type); }
@@ -47,7 +47,7 @@ function setQty(id, q) {
   store.cart = c; updateBar();
 }
 function updateBar() {
-  const n = Object.values(store.cart).reduce((a, b) => a + b, 0) + Object.values(store.gear).reduce((a, b) => a + b, 0);
+  const n = Object.values(store.cart).reduce((a, b) => a + b, 0) + Object.values(store.gear).reduce((a, b) => a + b, 0) + (typeof BK !== 'undefined' ? BK.lines.length : 0);
   const cnt = $('#cartCount'); cnt.textContent = nf.format(n); cnt.classList.toggle('hidden', !n);
   const bar = $('#cartbar'); const onMenu = (location.hash || '#/') === '#/';
   if (n && onMenu) { bar.innerHTML = `<a class="btn" href="#/cart"><span>مشاهده سبد خرید (${nf.format(n)})</span><b>${money(subtotal())}</b></a>`; bar.classList.remove('hidden'); } else bar.classList.add('hidden');
@@ -56,8 +56,9 @@ function updateBar() {
 // ---------- views ----------
 async function loadBase() {
   [CFG, MENU] = await Promise.all([api('/api/shop/config'), api('/api/shop/menu')]);
-  $('#cafeName').textContent = '☕ ' + CFG.cafe_name; document.title = CFG.cafe_name + ' - سفارش آنلاین';
+  $('#cafeName').textContent = '☕ ' + CFG.cafe_name; document.title = CFG.cafe_name + ' | قهوه، دان و پودر، تجهیزات کافه';
   const c = store.cart; for (const id of Object.keys(c)) { const p = MENU.find((m) => m.id === Number(id)); if (!p || !p.available) delete c[id]; else c[id] = Math.min(c[id], p.max); } store.cart = c;
+  if (typeof BK !== 'undefined') BK.lines = BK.lines.filter((l) => bulkCalc(l)?.p.available);
 }
 async function viewMenu() {
   await loadBase();
@@ -65,6 +66,7 @@ async function viewMenu() {
   if (!cat || !cats.includes(cat)) cat = cats.includes('نوشیدنی') ? 'نوشیدنی' : cats[0];
   $('#view').innerHTML = `<div class="board"><span>منوی امروز</span><small>تازه، برشته و داغ ☕</small><i class="steam"><b></b><b></b><b></b></i></div><a class="gearban" href="#/gear">🛍️ ویترین تجهیزات کافه: دستگاه اسپرسو، آسیاب و لوازم <b>←</b></a><div class="cats">${cats.map((c) => `<button class="chip ${c === cat ? 'on' : ''}" data-act="cat" data-id="${esc(c)}">${esc(c)}</button>`).join('')}</div>
     ${MENU.filter((m) => m.category === cat).map((m) => { const q = store.cart[m.id] || 0;
+      if (m.type === 'bulk') return bulkRow(m);
       return `<div class="item ${m.available ? '' : 'off'}"><div class="ico">${icon(m)}</div><div class="info"><div class="n">${esc(m.name)}</div><div class="p">${money(m.price)}</div></div>
       ${!m.available ? '<span class="mute">ناموجود</span>' : q ? `<div class="qty"><button class="minus" data-act="dec" data-id="${m.id}">−</button><b>${nf.format(q)}</b><button data-act="inc" data-id="${m.id}">+</button></div>` : `<button class="add" data-act="inc" data-id="${m.id}" aria-label="افزودن">+</button>`}</div>`; }).join('') || '<p class="mute">منو خالی است.</p>'}`;
   updateBar();
@@ -73,11 +75,12 @@ async function viewCart() {
   if (!MENU.length) await loadBase();
   if (Object.keys(store.gear).length && typeof loadGear === 'function') await loadGear();
   const lines = cartLines(); const gl = gearLines(); const d = store.del;
-  if (!lines.length && !gl.length) { $('#view').innerHTML = '<div class="card"><p>سبد خرید خالی است.</p><a class="btn" href="#/">بازگشت به منو</a></div>'; updateBar(); return; }
+  const bl = typeof bulkLines === 'function' ? bulkLines() : [];
+  if (!lines.length && !gl.length && !bl.length) { $('#view').innerHTML = '<div class="card"><p>سبد خرید خالی است.</p><a class="btn" href="#/">بازگشت به منو</a></div>'; updateBar(); return; }
   const type = d.type === 'ship' && !hasDrink() ? 'ship' : 'pickup';
   const sub = subtotal(), fee = shippingFee(type, sub);
   $('#view').innerHTML = `<h2>سبد خرید</h2><div class="card">${gl.map((l) => `<div class="item" style="border:0;padding:6px 0;margin:0"><div class="ico">🛍️</div><div class="info"><div class="n">${esc(l.g.name)}</div><div class="p">${money(l.g.price * l.q)}</div></div>
-      <div class="qty"><button class="minus" data-act="gdec" data-id="${l.g.id}">−</button><b>${nf.format(l.q)}</b><button data-act="ginc" data-id="${l.g.id}">+</button></div></div>`).join('')}${lines.map((l) => `<div class="item" style="border:0;padding:6px 0;margin:0"><div class="info"><div class="n">${esc(l.p.name)}</div><div class="p">${money(l.p.price * l.q)}</div>${l.p.grindable ? `<label class="grind">⚙️ نوع آسیاب<select data-grind="${l.p.id}">${Object.entries(CFG.grinds || { whole: 'دان کامل' }).map(([k, v]) => `<option value="${k}" ${(store.grind[l.p.id] || 'whole') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>` : ''}</div>
+      <div class="qty"><button class="minus" data-act="gdec" data-id="${l.g.id}">−</button><b>${nf.format(l.q)}</b><button data-act="ginc" data-id="${l.g.id}">+</button></div></div>`).join('')}${typeof bulkCartRows === 'function' ? bulkCartRows() : ''}${lines.map((l) => `<div class="item" style="border:0;padding:6px 0;margin:0"><div class="info"><div class="n">${esc(l.p.name)}</div><div class="p">${money(l.p.price * l.q)}</div>${l.p.grindable ? `<label class="grind">⚙️ نوع آسیاب<select data-grind="${l.p.id}">${Object.entries(CFG.grinds || { whole: 'دان کامل' }).map(([k, v]) => `<option value="${k}" ${(store.grind[l.p.id] || 'whole') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>` : ''}</div>
       <div class="qty"><button class="minus" data-act="dec" data-id="${l.p.id}">−</button><b>${nf.format(l.q)}</b><button data-act="inc" data-id="${l.p.id}">+</button></div></div>`).join('')}</div>
     <div class="card"><b>نحوه‌ی دریافت</b><div class="seg" style="margin-top:10px"><label><input type="radio" name="dt" value="pickup" ${type === 'pickup' ? 'checked' : ''} data-act="dtype"><span>تحویل در کافه</span></label>
       <label class="${hasDrink() ? 'dis' : ''}"><input type="radio" name="dt" value="ship" ${type === 'ship' ? 'checked' : ''} ${hasDrink() ? 'disabled' : ''} data-act="dtype"><span>ارسال</span></label></div>
@@ -126,7 +129,7 @@ async function checkout() {
   if (!store.token) return openLogin(checkout);
   const type = d.type === 'ship' && !hasDrink() ? 'ship' : 'pickup';
   try {
-    const r = await api('/api/shop/orders', 'POST', { gear_items: gearLines().map((l) => ({ equipment_id: l.g.id, qty: l.q })), items: cartLines().map((l) => ({ product_id: l.p.id, qty: l.q, grind: l.p.grindable ? (store.grind[l.p.id] || 'whole') : undefined })), delivery_type: type, address: d.address, note: d.note });
+    const r = await api('/api/shop/orders', 'POST', { gear_items: gearLines().map((l) => ({ equipment_id: l.g.id, qty: l.q })), items: cartLines().map((l) => ({ product_id: l.p.id, qty: l.q, grind: l.p.grindable ? (store.grind[l.p.id] || 'whole') : undefined })).concat(typeof bulkItems === 'function' ? bulkItems() : []), delivery_type: type, address: d.address, note: d.note });
     sessionStorage.setItem('pending_order', String(r.order_id));
     location.href = r.pay_url;
   } catch (e) {
@@ -157,13 +160,13 @@ async function viewOrder(id, failed) {
   if (!store.token) { $('#view').innerHTML = '<div class="card"><p>برای دیدن سفارش وارد شوید.</p><button class="btn" data-act="login">ورود</button></div>'; return; }
   let o;
   try { o = await api('/api/shop/orders/' + id); } catch (e) { $('#view').innerHTML = `<div class="card err">${esc(e.message)}</div>`; return; }
-  if (o.status === 'paid' && sessionStorage.getItem('pending_order') === String(o.id)) { store.cart = {}; store.gear = {}; sessionStorage.removeItem('pending_order'); updateBar(); }
+  if (o.status === 'paid' && sessionStorage.getItem('pending_order') === String(o.id)) { store.cart = {}; store.gear = {}; if (typeof BK !== 'undefined') BK.lines = []; sessionStorage.removeItem('pending_order'); updateBar(); }
   const badge = o.status === 'paid' ? `<span class="badge good">${FUL_LABEL[o.fulfilment] || 'ثبت شد'}</span>` : o.status === 'pending_payment' ? '<span class="badge">در انتظار پرداخت</span>'
     : o.status === 'void' ? '<span class="badge bad">ابطال شد</span>' : '<span class="badge bad">پرداخت انجام نشد</span>';
   $('#view').innerHTML = `<h2>سفارش ${nf.format(o.id)}</h2>${failed || o.status === 'expired' ? '<div class="card err">پرداخت انجام نشد یا زمان آن تمام شد. اگر مبلغی کم شده، طی ۷۲ ساعت به حساب شما برمی‌گردد. می‌توانید دوباره سفارش بدهید.</div>' : ''}
     <div class="card">${badge}${o.status === 'paid' ? tracker(o) : ''}
     <p class="mute">${dtf.format(new Date(o.paid_at || o.created_at))}${o.ref_id ? ` · کد پیگیری پرداخت: ${esc(o.ref_id)}` : ''}</p>
-    ${o.items.map((i) => `<div class="row"><span>${esc(i.name)} × ${nf.format(i.qty)}${i.grind_name ? `<br><small class="mute">آسیاب: ${esc(i.grind_name)}</small>` : ''}</span><span>${money(i.price * i.qty)}</span></div>`).join('')}
+    ${o.items.map((i) => `<div class="row"><span>${esc(i.name)} ${i.unit === 'g' ? '— ' + Weight.describe(i.qty) : '× ' + nf.format(i.qty)}${i.grind_name ? `<br><small class="mute">آسیاب: ${esc(i.grind_name)}</small>` : ''}</span><span>${money(i.price * i.qty)}</span></div>`).join('')}
     ${o.delivery_fee ? `<div class="row"><span>هزینه‌ی ارسال</span><span>${money(o.delivery_fee)}</span></div>` : ''}<div class="row total"><span>جمع</span><span>${money(o.total)}</span></div>
     ${o.delivery_type === 'ship' ? `<p class="mute">آدرس: ${esc(o.address)}</p>` : `<p class="mute">${esc(CFG.pickup_note || 'تحویل در کافه')}</p>`}</div><a class="btn ghost" href="#/">بازگشت به منو</a>`;
   clearTimeout(pollTimer);

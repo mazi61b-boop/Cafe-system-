@@ -76,6 +76,6 @@ try {
   const manual = await api('/api/backups', 'POST'); assert.ok(fs.existsSync(path.join(dir, 'backups', manual.name))); ok('بک‌آپ دستی ساخته شد');
   const logs = await api('/api/audit'); assert.ok(logs.some((l) => l.action === 'order.void') && logs.some((l) => l.action === 'shift.close')); ok('لاگ عملیات ثبت شده است');
 
-  const html = await (await fetch(base + '/')).text(); assert.ok(html.includes('app.js')); ok('صفحه‌ی اصلی سرو می‌شود');
+  const html = await (await fetch(base + '/staff')).text(); assert.ok(html.includes('app.js')); ok('صفحه‌ی اصلی سرو می‌شود');
   console.log(`\nهمه ${n} تست موفق بود.`);
 } catch (e) { console.error('\nFAILED:', e.message); process.exitCode = 1; } finally { srv.kill(); }
