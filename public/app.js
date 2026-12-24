@@ -50,7 +50,7 @@ function siloSVG(i, w = 110) { return Silo.render(i, w); }
 // ---------- auth ----------
 function logout() { sessionStorage.clear(); S.token = null; S.user = null; S.cart.clear(); render(); }
 function loginView() {
-  return `<div class="login"><h1>☕ سیستم کافه</h1><p>رمز خود را وارد کنید</p>
+  return `<div class="login"><h1>☕ خانه قهوه</h1><p>رمز خود را وارد کنید</p>
     <form id="loginForm"><input name="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="رمز" autofocus>
     <button class="btn" style="width:100%;margin-top:12px">ورود</button></form></div>`;
 }
@@ -68,7 +68,7 @@ async function render() {
   if (!S.token) { app.innerHTML = loginView(); $('#loginForm').onsubmit = (e) => { e.preventDefault(); doLogin(new FormData(e.target).get('pin')).catch((x) => toast(x.message, true)); }; return; }
   const tabs = TABS.filter((t) => !t[2] || isManager());
   if (!tabs.find((t) => t[0] === S.tab)) S.tab = 'pos';
-  app.innerHTML = `<div class="top"><span class="brand">☕ سیستم کافه</span><span class="grow"></span>
+  app.innerHTML = `<div class="top"><span class="brand">☕ خانه قهوه</span><span class="grow"></span>
       <span class="who">${esc(S.user.name)} (${S.user.role === 'manager' ? 'مدیر' : 'صندوقدار'})</span><button class="btn small" data-act="logout">خروج</button></div>
     <div class="tabs">${tabs.map((t) => `<button class="tab ${S.tab === t[0] ? 'active' : ''}" data-act="tab" data-id="${t[0]}">${t[1]}${t[0] === 'online' ? `<span id="onlineBadge" class="nbadge ${S.newOnline ? '' : 'hidden'}">${nf.format(S.newOnline || 0)}</span>` : ''}</button>`).join('')}</div>
     <main id="main">در حال بارگذاری…</main>`;
